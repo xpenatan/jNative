@@ -1,5 +1,10 @@
 pluginManagement {
     repositories {
+        providers.gradleProperty("mavenCentralMirror").orNull?.let { mirror ->
+            maven {
+                url = uri(mirror)
+            }
+        }
         gradlePluginPortal()
         mavenCentral()
     }

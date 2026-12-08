@@ -6,7 +6,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: examples-${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -47,6 +47,7 @@ jobs:
             command: bash ./gradlew :samples:diagnostics:verify_web -PwebTestBrowser=google-chrome
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      ORG_GRADLE_PROJECT_mavenCentralMirror: https://maven-central.storage-download.googleapis.com/maven2/
     steps:
       - uses: actions/checkout@v6
         with:

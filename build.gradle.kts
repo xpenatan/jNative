@@ -33,6 +33,11 @@ allprojects {
     version = compilerSnapshot
 
     repositories {
+        providers.gradleProperty("mavenCentralMirror").orNull?.let { mirror ->
+            maven {
+                url = uri(mirror)
+            }
+        }
         mavenCentral()
     }
 

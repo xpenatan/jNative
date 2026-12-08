@@ -47,8 +47,9 @@ Serve the files in `build/native/web/release` over HTTPS (or localhost) with the
 `Cross-Origin-Embedder-Policy: require-corp`. Keep the private archive on the developer machine.
 Point `decode --symbols` at that store for reports from the published build.
 
-Run `:samples:diagnostics:verify_web` for a browser download, reload, CLI decode
-and reflection check. It defaults to Chrome and accepts a Chrome or Firefox
+Run `:samples:diagnostics:verify_web` to check browser downloads, reloads and CLI
+decoding, and to compare the other six examples against their expected output.
+It defaults to Chrome and accepts a Chrome or Firefox
 executable path via `-PwebTestBrowser`.
 
 ## Android, macOS and iOS Simulator
