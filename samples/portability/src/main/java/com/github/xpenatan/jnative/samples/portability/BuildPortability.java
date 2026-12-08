@@ -21,7 +21,13 @@ public final class BuildPortability {
                         .log(BuildLog.console());
         String standard = System.getProperty("jnative.cppStandard");
         if(standard != null) builder.cmakeDefine("CMAKE_CXX_STANDARD", standard);
-        if(args.length > 0 && args[0].equals("generate")) builder.generate();
-        else System.out.println(builder.build().artifact().path());
+        switch(args.length == 0 ? "build" : args[0]) {
+            case "generate" -> builder.generate();
+            case "web" -> {
+                var compiled = builder.platform(NativePlatform.WEB).build();
+                System.out.println("Browser entry point: " + compiled.artifact().path());
+            }
+            default -> System.out.println(builder.build().artifact().path());
+        }
     }
 }

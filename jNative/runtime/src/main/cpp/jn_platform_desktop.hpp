@@ -27,7 +27,8 @@ void save_floating(FloatingState& state) noexcept {
     unsigned int control = _mm_getcsr();
     std::memcpy(state.bytes + 28, &control, sizeof(control));
 #else
-    std::fenv_t environment;
+    // Wasm uses fixed rounding and its libc can return success without writing a state.
+    std::fenv_t environment{};
     std::fegetenv(&environment);
     std::memcpy(state.bytes, &environment, sizeof(environment));
 #endif

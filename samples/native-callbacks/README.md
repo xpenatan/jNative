@@ -10,6 +10,7 @@ Run from the repository root:
 ~~~powershell
 .\gradlew.bat :samples:native-callbacks:run_jvm
 .\gradlew.bat :samples:native-callbacks:run_native
+.\gradlew.bat :samples:native-callbacks:run_web
 ~~~
 
 On Linux use ./gradlew. The JVM reference uses Java threads; the generated executable

@@ -365,7 +365,10 @@ inline void platform_Thread_setDaemon_753e002dc7(::jnative::Object* self, std::i
     ::jnative::thread_set_daemon(self, arg0 != 0);
 }
 inline void platform_Thread_setName_6254ccd854(::jnative::Object* self, ::jnative::Object* arg0) {
-    ::jnative::as_thread(self)->name.set(::jnative::as_string(arg0));
+    auto* name = ::jnative::as_string(arg0);
+    ::jnative::as_thread(self)->name.set(name);
+    if (name && ::jnative::current_thread()->java_thread == self)
+        ::jnative::diagnostics_thread_name(::jnative::utf8(name->value));
 }
 inline void platform_Thread_sleep_bcf91178bf(std::int64_t arg0) {
     ::jnative::thread_sleep(arg0, 0);

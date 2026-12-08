@@ -1,6 +1,7 @@
 package com.github.xpenatan.jnative;
 
 import com.github.xpenatan.jnative.internal.Json;
+import com.github.xpenatan.jnative.internal.AndroidNdk;
 import com.github.xpenatan.jnative.internal.NativePaths;
 import com.github.xpenatan.jnative.internal.ProjectFiles;
 import java.io.IOException;
@@ -312,7 +313,8 @@ public final class NativeDiagnostics {
     }
 
     private static void validateReport(Map<String, Object> report) {
-        if(!"1".equals(Objects.toString(report.get("schema")))
+        boolean web = "2".equals(Objects.toString(report.get("schema"))) && "web".equals(report.get("target"));
+        if((!web && !"1".equals(Objects.toString(report.get("schema"))))
                 || !Objects.toString(report.get("buildId"), "").matches("[0-9a-f]{32}"))
             throw new CompilerException("JN4104 Unsupported report schema or build identity");
         if(Json.array(report.getOrDefault("threads", List.of())).size() > 128
@@ -338,6 +340,8 @@ public final class NativeDiagnostics {
             Path reportPath = report.toAbsolutePath().normalize();
             var document = read(reportPath);
             validateReport(document);
+            if("web".equals(document.get("target")))
+                throw new CompilerException("JN4104 Browser reports use captured Wasm frames. Omit --from-dump.");
             String id = Objects.toString(document.get("buildId"), "");
             if(!id.matches("[0-9a-f]{32}"))
                 throw new CompilerException("JN4104 Invalid dump build identity");
@@ -437,9 +441,8 @@ public final class NativeDiagnostics {
                             .append("  Event: ")
                             .append(raw.getOrDefault("event", "unknown"))
                             .append("  Thread: ")
-                            .append(raw.getOrDefault("thread", "unknown"))
-                            .append(' ')
-                            .append(raw.getOrDefault("threadName", ""))
+                            .append(raw.containsKey("thread") ? raw.get("thread") + " " : "")
+                            .append(raw.getOrDefault("threadName", raw.containsKey("thread") ? "" : "unknown"))
                             .append("  [")
                             .append(raw.getOrDefault("captureSite", "unknown"))
                             .append("]\n")
@@ -448,6 +451,16 @@ public final class NativeDiagnostics {
                             .append('\n');
             var cache = new HashMap<String, List<Map<String, Object>>>();
             List<Object> frames = Json.array(raw.getOrDefault("frames", List.of()));
+            if("2".equals(Objects.toString(raw.get("schema")))) {
+                output.put("decodedFrames", decodeWebFrames(raw, frames, manifest, bundle, modules,
+                        sourceMap, sourceHashes, symbolizer, text));
+                output.put("sourceArchive", bundle.sources().toString());
+                return new DecodedReport(id, text.toString(), Json.write(output) + "\n");
+            }
+            String system = Objects.toString(manifest.get("JN_SYSTEM"), "");
+            String platform = Objects.toString(raw.get("platform"), "");
+            if(system.equals("Android") && symbolizer.equals("addr2line"))
+                symbolizer = AndroidNdk.addr2line().toString();
             output.put(
                     "decodedFrames",
                     decodeFrames(
@@ -456,7 +469,7 @@ public final class NativeDiagnostics {
                             modules,
                             sourceMap,
                             sourceHashes,
-                            symbolizer,
+                            symbolizer, system, platform,
                             cache,
                             text));
             for(Object item : Json.array(raw.getOrDefault("threads", List.of()))) {
@@ -470,7 +483,7 @@ public final class NativeDiagnostics {
                                 modules,
                                 sourceMap,
                                 sourceHashes,
-                                symbolizer,
+                                symbolizer, system, platform,
                                 cache,
                                 text));
             }
@@ -485,7 +498,7 @@ public final class NativeDiagnostics {
                                 modules,
                                 sourceMap,
                                 sourceHashes,
-                                symbolizer,
+                                symbolizer, system, platform,
                                 cache,
                                 text));
             }
@@ -496,6 +509,95 @@ public final class NativeDiagnostics {
         }
     }
 
+    private static List<Object> decodeWebFrames(Map<String, Object> report, List<Object> frames,
+            Map<String, Object> manifest, NativeDiagnosticsBundle bundle, Map<String, Map<String, Object>> modules,
+            Map<String, Object> sourceMap, Map<String, Object> sourceHashes, String symbolizer, StringBuilder text)
+            throws IOException {
+        var module = modules.get(report.get("sha256"));
+        var loader = modules.get(report.get("loaderSha256"));
+        String name = Objects.toString(report.get("module"), "");
+        if(!"Emscripten".equals(manifest.get("JN_SYSTEM")) || !name.endsWith(".wasm") || module == null
+                || !name.equals(module.get("name")) || loader == null
+                || !(name.substring(0, name.length() - 5) + ".js").equals(loader.get("name")))
+            throw new CompilerException("JN4104 Report and archived browser images differ");
+        if(frames.size() > 65) throw new CompilerException("JN4104 Too many browser frames");
+        Path image = child(bundle.directory(), module.get("image").toString());
+        var inventory = Json.object(manifest.get("files"));
+        Path map = bundle.directory().resolve("symbols/wasm.map");
+        var names = new HashMap<String, String>();
+        if(inventory.containsKey("symbols/functions.txt")) {
+            try(var lines = Files.lines(bundle.directory().resolve("symbols/functions.txt"))) {
+                lines.forEach(line -> {
+                    int split = line.indexOf(':');
+                    if(split > 0) names.put(line.substring(0, split), line.substring(split + 1));
+                });
+            }
+        }
+        var result = new ArrayList<Object>();
+        var locations = new HashMap<String, String>();
+        String tool = "addr2line".equals(symbolizer) ? emsymbolizer() : symbolizer;
+        text.append(report.getOrDefault("message", "")).append('\n');
+        var managed = Json.array(report.getOrDefault("managedFrames", List.of()));
+        if(managed.size() > 64) throw new CompilerException("JN4104 Too many Java frames");
+        for(Object entry : managed) {
+            var frame = Json.object(entry);
+            text.append("  ").append(frame.get("method")).append('(').append(frame.get("source"));
+            if(frame.get("line") instanceof Number line && line.intValue() >= 0) text.append(':').append(line);
+            text.append(")\n");
+        }
+        for(String key : List.of("faultSite", "construction")) {
+            if(!(report.get(key) instanceof Map<?, ?>)) continue;
+            var site = Json.object(report.get(key));
+            String file = Objects.toString(site.get("file"), "").replace('\\', '/').replaceFirst("^\\./", "");
+            if(sourceHashes.containsKey(file) && site.get("line") instanceof Number line && line.longValue() > 0)
+                text.append(key.equals("faultSite") ? "Fault at " : "Constructed at ").append(file).append(':').append(line).append('\n');
+        }
+        for(Object entry : frames) {
+            var frame = new LinkedHashMap<>(Json.object(entry));
+            result.add(frame);
+            if(!"wasm".equals(frame.get("type"))) {
+                text.append("  ").append(frame.getOrDefault("detail", "Unknown browser frame")).append('\n');
+                continue;
+            }
+            if(!name.equals(frame.get("module"))) throw new CompilerException("JN4104 Unexpected Wasm module");
+            String function = names.getOrDefault(Objects.toString(frame.get("index")), "??");
+            frame.put("function", function);
+            String offset = Objects.toString(frame.get("fileOffset"), "");
+            if(!offset.isEmpty()) {
+                if(!offset.matches("0x[0-9a-fA-F]{1,8}") || number(offset) >= Files.size(image))
+                    throw new CompilerException("JN4104 Invalid Wasm file offset");
+                if(inventory.containsKey("symbols/wasm.map")) {
+                    String location = locations.get(offset);
+                    if(location == null) {
+                        String output = run(List.of(tool, "-t", "file", "-s", "sourcemap", "-f",
+                                map.toString(), image.toString(), offset), bundle.directory(), Duration.ofSeconds(15));
+                        location = output.lines().filter(line -> line.matches(".*:[0-9]+(:[0-9]+)?"))
+                                .reduce((a, b) -> b).orElse("??");
+                        // Emscripten can express the virtual DWARF root relative to the output directory.
+                        location = location.replaceFirst("^(?:\\.\\./)*/?jnative/", "");
+                        locations.put(offset, location);
+                    }
+                    frame.put("location", location);
+                    annotateLocation(frame, sourceMap, sourceHashes);
+                }
+            }
+            text.append("  ").append(frame.get("function")).append(" at ").append(frame.getOrDefault("location", "??"));
+            if(frame.containsKey("javaClass"))
+                text.append(" [").append(frame.getOrDefault("javaMethod", frame.get("javaClass"))).append(']');
+            text.append('\n');
+        }
+        return result;
+    }
+
+    private static String emsymbolizer() {
+        String name = windowsHost() ? "emsymbolizer.exe" : "emsymbolizer";
+        var roots = new ArrayList<Path>();
+        if(System.getenv("EMSCRIPTEN") != null) roots.add(Path.of(System.getenv("EMSCRIPTEN")));
+        if(System.getenv("EMSDK") != null) roots.add(Path.of(System.getenv("EMSDK"), "upstream", "emscripten"));
+        return roots.stream().map(root -> root.resolve(name)).filter(Files::isRegularFile)
+                .map(Path::toString).findFirst().orElse(name);
+    }
+
     private static List<Object> decodeFrames(
             List<Object> frames,
             NativeDiagnosticsBundle bundle,
@@ -503,6 +605,8 @@ public final class NativeDiagnostics {
             Map<String, Object> sourceMap,
             Map<String, Object> sourceHashes,
             String symbolizer,
+            String system,
+            String platform,
             Map<String, List<Map<String, Object>>> cache,
             StringBuilder text)
             throws IOException {
@@ -541,8 +645,7 @@ public final class NativeDiagnostics {
             var locations = cache.get(key);
             if(locations == null) {
                 Path symbols = child(bundle.directory(), matching.get("symbols").toString());
-                boolean linux =
-                        windowsHost() && "Linux".equals(read(bundle.manifest()).get("JN_SYSTEM"));
+                boolean linux = windowsHost() && system.equals("Linux");
                 var command =
                         new ArrayList<>(
                                 List.of(
@@ -554,7 +657,17 @@ public final class NativeDiagnostics {
                                         linux ? linuxPath(symbols) : symbols.toString(),
                                         "0x" + Long.toUnsignedString(address, 16)));
                 if(linux) command.addAll(0, List.of("wsl", "--exec"));
-                String result = run(command, bundle.directory(), Duration.ofSeconds(15));
+                String result;
+                if((system.equals("Darwin") || system.equals("iOS")) && symbolizer.equals("addr2line")) {
+                    String arch = platform.endsWith("-arm64") ? "arm64" : "x86_64";
+                    String location = run(List.of("xcrun", "atos", "-arch", arch, "-fullPath", "-o",
+                            symbols.toString(), "0x" + Long.toUnsignedString(address, 16)),
+                            bundle.directory(), Duration.ofSeconds(15)).strip();
+                    var parsed = Pattern.compile("^(.*?) \\(in .*?\\) \\((.+:\\d+)\\)$").matcher(location);
+                    result = parsed.matches() ? parsed.group(1) + "\n" + parsed.group(2) : location + "\n??:0";
+                } else {
+                    result = run(command, bundle.directory(), Duration.ofSeconds(15));
+                }
                 var lines = result.replace("\r", "").strip().split("\n");
                 locations = new ArrayList<>();
                 for(int i = 0; i + 1 < lines.length; i += 2) {
@@ -649,6 +762,10 @@ public final class NativeDiagnostics {
                         }
                 if(selected != null) {
                     location.put("javaClass", selected.get("javaClass"));
+                    if(verified) {
+                        var method = generatedMethod(selected, position);
+                        if(method != null) location.put("javaMethod", method.get("javaMethod"));
+                    }
                     restoreGeneratedFunction(location, selected, position);
                 }
             }

@@ -17,6 +17,41 @@ class NativeBuilderTest {
     Path temporary;
 
     @Test
+    void webPlatformUsesItsOwnOutputAndDiagnostics() {
+        var builder = configured();
+        var host = builder.request();
+        var web = builder.platform(NativePlatform.WEB).request();
+        assertEquals(NativePlatform.HOST, host.nativeOptions().platform());
+        assertEquals(NativePlatform.WEB, web.nativeOptions().platform());
+        assertEquals(host.releaseDirectory().resolveSibling("web/debug"), web.releaseDirectory());
+        assertEquals(DiagnosticsOptions.defaults(), host.diagnostics());
+        assertEquals(new DiagnosticsOptions(NativeSymbols.NONE, StackTraceMode.NONE, CrashReportMode.OFF),
+                web.diagnostics());
+        assertEquals(StackTraceMode.JAVA, builder.stackTraces(StackTraceMode.JAVA).request().stackTraces());
+        var diagnostics = builder.crashReports(CrashReportMode.LOCAL).stackTraces(StackTraceMode.NATIVE)
+                .nativeSymbols(NativeSymbols.SEPARATE).request().diagnostics();
+        assertEquals(new DiagnosticsOptions(NativeSymbols.SEPARATE, StackTraceMode.NATIVE, CrashReportMode.LOCAL), diagnostics);
+    }
+
+    @Test
+    void appleAndAndroidTargetsRetainSeparateBuildProducts() {
+        var builder = configured();
+        Path project = builder.request().releaseDirectory().getParent();
+        for(String name : List.of("macos", "ios", "ios-simulator", "android")) {
+            var platform = NativePlatform.parse(name);
+            var request = builder.platform(platform).request();
+            String directory = name.equals("android") ? "android/arm64-v8a" : name;
+            assertEquals(project.resolve(directory).resolve("debug"), request.releaseDirectory());
+            assertEquals(DiagnosticsOptions.defaults(), request.diagnostics());
+        }
+        assertEquals(NativePlatform.IOS_SIMULATOR, NativePlatform.parse("IOS_SIMULATOR"));
+        var android = builder.platform(NativePlatform.ANDROID).cmakeDefine("ANDROID_ABI", "x86")
+                .cmakeArgs("-D", "ANDROID_ABI:STRING=x86_64").request();
+        assertEquals(project.resolve("android/x86_64/debug"), android.releaseDirectory());
+        assertThrows(IllegalArgumentException.class, () -> builder.cmakeDefine("ANDROID_ABI", "../x86").request());
+    }
+
+    @Test
     void nativeArgumentsKeepOrderTokensAndGenerationOwnership() {
         var backend = new RecordingBackend();
         String[] raw = {"-DMY_FEATURE=first", "-Wdev"};

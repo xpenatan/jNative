@@ -14,6 +14,7 @@ Run these commands from the repository root (JDK 25, CMake and C++ compiler):
 ~~~powershell
 .\gradlew.bat :samples:native-interop:run_jvm
 .\gradlew.bat :samples:native-interop:run_native
+.\gradlew.bat :samples:native-interop:run_web
 ~~~
 
 On Linux use ./gradlew instead. run_jvm uses the Java reference bodies.

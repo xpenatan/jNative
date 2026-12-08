@@ -109,7 +109,7 @@ void thread_start(Object* object, std::function<void(Object*)> body) {
                         try {
                             body(retained.get());
                         } catch (const Thrown& error) {
-                            print_stack_trace(error.object());
+                            print_stack_trace(error.object(), nullptr, "uncaught-exception");
                         } catch (const std::exception& error) {
                             // The default uncaught handler reports failure on this worker.
                             NativeRegion output;

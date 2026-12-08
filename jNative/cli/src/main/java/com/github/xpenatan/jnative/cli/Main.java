@@ -42,13 +42,13 @@ public final class Main {
                             jnative compile --project <native-project> [--release]
                             jnative export --project <generated-project> --destination <new-directory>
                             jnative archive --project <native-project> --destination <private-store> [--release]
-                            jnative decode --report <report.json> --symbols <private-store> [--symbolizer <addr2line>] [--format text|json]
+                            jnative decode --report <report.json> --symbols <private-store> [--symbolizer <addr2line-or-emsymbolizer>] [--format text|json]
                               [--from-dump]
                             jnative extract-sources --symbols <build-bundle> --destination <new-directory>
                             jnative reports --directory <report-directory>
                             jnative export-report --report <report.json> --destination <new-directory> [--without-dump]
                             jnative profile
-                            Native tool options: --cmake <command> --generator <name> --timeout-seconds <number>
+                            Native tool options: --platform host|web|macos|ios|ios-simulator|android --cmake <command> --generator <name> --timeout-seconds <number>
                               --cmake-toolchain <file> --cmake-arg=<argument>
                               --cmake-build-arg=<argument> --build-tool-arg=<argument>
                             Argument options may repeat; each value is one token, without shell quoting.
@@ -102,6 +102,7 @@ public final class Main {
                                 "--main",
                                 "--output",
                                 "--target",
+                                "--platform",
                                 "--native",
                                 "--export-class",
                                 "--reflect-class",
@@ -163,6 +164,8 @@ public final class Main {
                 }
             }
             if(options.containsKey("--release")) builder.buildType(BuildType.RELEASE);
+            if(options.containsKey("--platform"))
+                builder.platform(NativePlatform.parse(one(options, "--platform")));
             if(options.containsKey("--cmake")) builder.cmake(one(options, "--cmake"));
             if(options.containsKey("--generator")) builder.generator(one(options, "--generator"));
             if(options.containsKey("--timeout-seconds"))
@@ -243,6 +246,7 @@ public final class Main {
                 allow(
                         options,
                         Set.of(
+                                "--platform",
                                 "--cmake-toolchain",
                                 "--cmake-arg",
                                 "--cmake-build-arg",
@@ -269,6 +273,7 @@ public final class Main {
                 allow(
                         options,
                         Set.of(
+                                "--platform",
                                 "--classpath",
                                 "--main",
                                 "--output",

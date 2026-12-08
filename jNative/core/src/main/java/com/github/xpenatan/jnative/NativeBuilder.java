@@ -40,14 +40,15 @@ public final class NativeBuilder {
     private ConsoleMode consoleMode = ConsoleMode.NORMAL;
     private boolean debugInformation;
     private SourceLayout sourceLayout = SourceLayout.PACKAGE_FILENAME;
-    private NativeSymbols nativeSymbols = NativeSymbols.AUTO;
-    private StackTraceMode stackTraces = StackTraceMode.NATIVE;
-    private CrashReportMode crashReports = CrashReportMode.LOCAL;
+    private NativeSymbols nativeSymbols;
+    private StackTraceMode stackTraces;
+    private CrashReportMode crashReports;
     private final ArrayList<Path> nativeFiles = new ArrayList<>();
     private final ArrayList<String> exportClasses = new ArrayList<>();
     private final ArrayList<ReflectionRegistration> reflection = new ArrayList<>();
     private String cmake = "cmake";
     private String generator = "";
+    private NativePlatform platform = NativePlatform.HOST;
     private final ArrayList<String> cmakeArguments = new ArrayList<>();
     private final ArrayList<String> cmakeBuildArguments = new ArrayList<>();
     private final ArrayList<String> buildToolArguments = new ArrayList<>();
@@ -192,7 +193,8 @@ public final class NativeBuilder {
     /**
      * Overrides the executable directory for the selected build configuration.
      * Defaults to {@code buildRoot/native/debug} for Debug or {@code buildRoot/native/release}
-     * for Release. An explicit override is used as-is for either configuration.
+     * for Release. Web builds use {@code native/web/debug} or {@code native/web/release}.
+     * An explicit override is used as-is for either configuration.
      * Relative paths use the current working directory.
      *
      * @param directory non-null native artifact directory
@@ -322,6 +324,12 @@ public final class NativeBuilder {
         return this;
     }
 
+    /** Selects the native SDK or Emscripten toolchain used to compile the generated project. */
+    public NativeBuilder platform(NativePlatform value) {
+        platform = Objects.requireNonNull(value, "platform");
+        return this;
+    }
+
     /**
      * Appends a CMake definition at this position in the configure argument list.
      */
@@ -370,7 +378,7 @@ public final class NativeBuilder {
     public NativeBuilder outputKind(NativeArtifactKind kind) {
         if(Objects.requireNonNull(kind) == NativeArtifactKind.PACKAGE)
             throw new IllegalArgumentException(
-                    "The bundled CMake backend does not produce platform packages");
+                    "Select platform(NativePlatform.WEB) to package an executable for the browser");
         return cmakeDefine("JNATIVE_OUTPUT_KIND", kind.name());
     }
 
@@ -382,7 +390,8 @@ public final class NativeBuilder {
                 timeout,
                 cmakeArguments,
                 cmakeBuildArguments,
-                buildToolArguments);
+                buildToolArguments,
+                platform);
     }
 
     /**
@@ -436,10 +445,21 @@ public final class NativeBuilder {
                 reflection,
                 consoleMode,
                 sourceLayout,
-                new DiagnosticsOptions(nativeSymbols, stackTraces, crashReports),
+                diagnosticsOptions(),
                 new SubstitutionOptions(builtinSubstitutions, substitutionPaths,
                         substitutionDependencies, substitutionProviders,
                         classSubstitutionPreferences, methodSubstitutionPreferences));
+    }
+
+    private DiagnosticsOptions diagnosticsOptions() {
+        if(platform == NativePlatform.WEB) {
+            return new DiagnosticsOptions(Objects.requireNonNullElse(nativeSymbols, NativeSymbols.NONE),
+                    Objects.requireNonNullElse(stackTraces, StackTraceMode.NONE),
+                    Objects.requireNonNullElse(crashReports, CrashReportMode.OFF));
+        }
+        return new DiagnosticsOptions(Objects.requireNonNullElse(nativeSymbols, NativeSymbols.AUTO),
+                Objects.requireNonNullElse(stackTraces, StackTraceMode.NATIVE),
+                Objects.requireNonNullElse(crashReports, CrashReportMode.LOCAL));
     }
 
     /**

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@stem@ diagnostics</title>
+<style>
+body { max-width: 54rem; margin: 3rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui; color: #162430; }
+button { padding: .4rem .8rem; margin: .2rem; cursor: pointer; }
+pre { overflow: auto; padding: 1rem; background: #f2f5f6; }
+</style>
+<h1>@stem@</h1>
+<form>@web_controls@</form>
+<section><h2>Saved reports</h2><p id="status" role="status"></p><ul id="reports"></ul></section>
+<h2>Application output</h2><pre id="output"></pre>
+<script src="jnative-reports.js"></script>
+<script>
+const build = {id:'@id@', wasm:'@wasm@', loader:'@loader@', wasmHash:'@wasm_hash@',
+    loaderHash:'@loader_hash@', capture:@web_capture@};
+const reports = JNativeReports.open(build, refresh);
+function refresh() {
+    const list = document.getElementById('reports');
+    list.replaceChildren();
+    const saved = reports.list();
+    document.getElementById('status').textContent = reports.persistent
+        ? saved.length + ' saved' : 'Browser storage unavailable. Export before closing this page.';
+    for (const report of saved) {
+        const row = document.createElement('li');
+        const site = report.faultSite || report.construction;
+        const location = site ? ' · ' + site.file + ':' + site.line : '';
+        row.textContent = report.threadName + ' · ' + report.event + location + ' · ' + report.message + ' ';
+        const button = document.createElement('button');
+        button.textContent = 'Export';
+        button.onclick = () => reports.download(report.reportId);
+        row.append(button);
+        list.append(row);
+    }
+}
+reports.ready.then(refresh);
+const url = new URL(location.href);
+const args = url.searchParams.getAll('action');
+url.searchParams.delete('action');
+history.replaceState(null, '', url);
+reports.start(args, line => document.getElementById('output').append(document.createTextNode(line + '\n')));
+</script>
+</html>

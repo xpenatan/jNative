@@ -4,6 +4,7 @@
 #include <time.h>
 #include <cerrno>
 #include <cstdlib>
+#include <exception>
 #include <system_error>
 #include "jn_platform_desktop.hpp"
 #include "jn_platform_files.hpp"
@@ -35,12 +36,16 @@ bool Mutex::try_lock() {
 struct Condition::Impl {
     pthread_cond_t condition;
     Impl() {
+#ifdef __APPLE__
+        check(pthread_cond_init(&condition, nullptr));
+#else
         pthread_condattr_t attributes;
         check(pthread_condattr_init(&attributes));
         int result = pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
         if (!result) result = pthread_cond_init(&condition, &attributes);
         pthread_condattr_destroy(&attributes);
         check(result);
+#endif
     }
     ~Impl() { pthread_cond_destroy(&condition); }
 };
@@ -55,11 +60,19 @@ void Condition::wait(std::unique_lock<Mutex>& lock) {
     check(pthread_cond_wait(&impl()->condition, &lock.mutex()->impl()->lock));
 }
 bool Condition::wait_deadline(Mutex& mutex, std::int64_t end) {
-    if (end <= monotonic_nanos()) return false;
+    auto now = monotonic_nanos();
+    if (end <= now) return false;
+#ifdef __APPLE__
+    end -= now;
+#endif
     timespec time;
     time.tv_sec = static_cast<time_t>(end / 1000000000);
     time.tv_nsec = static_cast<long>(end % 1000000000);
+#ifdef __APPLE__
+    int result = pthread_cond_timedwait_relative_np(&impl()->condition, &mutex.impl()->lock, &time);
+#else
     int result = pthread_cond_timedwait(&impl()->condition, &mutex.impl()->lock, &time);
+#endif
     if (result == ETIMEDOUT) return false;
     check(result);
     return true;
@@ -138,7 +151,12 @@ FileInfo file_info(const Path& path, std::error_code& error) {
     }
     info.exists = true; info.directory = S_ISDIR(data.st_mode); info.regular = S_ISREG(data.st_mode);
     info.size = static_cast<std::uint64_t>(data.st_size);
-    info.modified = std::uint64_t(data.st_mtim.tv_sec) * 1000000000 + data.st_mtim.tv_nsec;
+#ifdef __APPLE__
+    const auto& modified = data.st_mtimespec;
+#else
+    const auto& modified = data.st_mtim;
+#endif
+    info.modified = std::uint64_t(modified.tv_sec) * 1000000000 + modified.tv_nsec;
     return info;
 }
 bool remove(const Path& path, std::error_code& error) {

@@ -4,11 +4,10 @@ plugins {
 
 dependencies {
     implementation(project(":jNative:core"))
-    implementation(project(":samples:substitution:library"))
+    implementation(project(":samples:substitution-fixtures:library"))
 }
 
-evaluationDependsOn(":samples:substitution:provider")
-val providerJar = project(":samples:substitution:provider").tasks.named<Jar>("jar")
+val providerJar = evaluationDependsOn(":samples:substitution-fixtures:provider").tasks.named<Jar>("jar")
 val builderMainClass = "com.github.xpenatan.jnative.samples.substitution.BuildSubstitution"
 val nativeBuildType = providers.gradleProperty("nativeBuildType").orElse("DEBUG")
 
@@ -40,6 +39,15 @@ tasks.register<JavaExec>("build_native") {
     systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
     systemProperty("jnative.buildType", nativeBuildType.get())
     args("build")
+}
+
+apply(from = project(":samples:tools").file("web.gradle.kts"))
+apply(from = project(":samples:tools").file("platforms.gradle.kts"))
+
+tasks.named<JavaExec>("build_web") {
+    mainClass.set(builderMainClass)
+    dependsOn(providerJar)
+    systemProperty("jnative.provider", providerJar.get().archiveFile.get().asFile.absolutePath)
 }
 
 tasks.register<JavaExec>("run_jvm") {

@@ -9,6 +9,9 @@
 #include <iomanip>
 #include <locale>
 #include <cstdlib>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 namespace jnative {
 void invalid_managed_execution() {
@@ -52,10 +55,13 @@ Object* get_suppressed(Object* object) {
     return result.get();
 }
 void print_stack_trace(Object* object, Object* stream) {
+    print_stack_trace(object, stream, "exception");
+}
+void print_stack_trace(Object* object, Object* stream, const char* event) {
     auto& output = stream ? *static_cast<PrintStream*>(stream)->stream : platform::error_output();
     LocalRoot<> root(require_non_null(object));
     std::vector<Object*> visited;
-#if JNATIVE_NATIVE_TRACES
+#if JNATIVE_NATIVE_TRACES || (defined(__EMSCRIPTEN__) && JNATIVE_CRASH_REPORTS)
     std::vector<NativeCause> causes;
     auto* primary=dynamic_cast<Throwable*>(object);
     std::string message=Thrown(object).what();
@@ -88,9 +94,11 @@ void print_stack_trace(Object* object, Object* stream) {
         }
         object = error->cause.get();
     }
-#if JNATIVE_NATIVE_TRACES
+#if defined(__EMSCRIPTEN__) && JNATIVE_CRASH_REPORTS
+    if(primary) report_web_throwable(event, message, *primary);
+#elif JNATIVE_NATIVE_TRACES
     if(primary) {
-        auto report=save_native_report("exception",message,primary->native_stack,primary->native_capture_site,causes);
+        auto report=save_native_report(event,message,primary->native_stack,primary->native_capture_site,causes);
         if(!report.empty()) output<<"Crash report: "<<report<<'\n';
     }
 #endif
@@ -1428,10 +1436,26 @@ Object* system_property(Object* key, Object* fallback) {
     if (name == "path.separator") return literal(platform::windows_paths() ? u";" : u":");
     if (name == "line.separator") return literal(platform::windows_paths() ? u"\r\n" : u"\n");
     if (name == "user.dir") return allocate<String>(platform::current_path().u16string());
-    if (name == "os.name") return literal(platform::windows_paths() ? u"Windows" : u"Linux");
+    if (name == "os.name") {
+#if defined(__EMSCRIPTEN__)
+        return literal(u"Emscripten");
+#elif defined(__ANDROID__)
+        return literal(u"Android");
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+        return literal(u"iOS");
+#elif defined(__APPLE__)
+        return literal(u"Mac OS X");
+#else
+        return literal(platform::windows_paths() ? u"Windows" : u"Linux");
+#endif
+    }
     if (name == "java.io.tmpdir") {
         const char* path = std::getenv(platform::windows_paths() ? "TEMP" : "TMPDIR");
+#if defined(__ANDROID__)
+        return allocate<String>(utf16(path ? path : "/data/local/tmp"));
+#else
         return allocate<String>(utf16(path ? path : (platform::windows_paths() ? "." : "/tmp")));
+#endif
     }
     if (name == "user.home") {
         const char* path = std::getenv(platform::windows_paths() ? "USERPROFILE" : "HOME");

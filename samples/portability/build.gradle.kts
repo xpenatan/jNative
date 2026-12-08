@@ -14,6 +14,7 @@ val isWindows = System.getProperty("os.name").startsWith("Windows")
 val suffix = if (isWindows) ".exe" else ""
 val generator = if (isWindows) "MinGW Makefiles" else "Unix Makefiles"
 val hostBuild = layout.buildDirectory.dir(configuration.map { "host/${it.lowercase()}" })
+val iosHostBuild = layout.buildDirectory.dir(configuration.map { "ios-host/${it.lowercase()}" })
 
 tasks.register<JavaExec>("generate_native") {
     group = "jnative"
@@ -38,6 +39,14 @@ tasks.register<JavaExec>("build_native") {
     if (providers.gradleProperty("cppStandard").isPresent) {
         systemProperty("jnative.cppStandard", providers.gradleProperty("cppStandard").get())
     }
+}
+
+apply(from = project(":samples:tools").file("web.gradle.kts"))
+apply(from = project(":samples:tools").file("platforms.gradle.kts"))
+
+tasks.named<JavaExec>("build_web") {
+    mainClass.set(builderMain)
+    providers.gradleProperty("cppStandard").orNull?.let { systemProperty("jnative.cppStandard", it) }
 }
 
 tasks.register<Exec>("run_native") {
@@ -87,6 +96,27 @@ tasks.register<Exec>("run_host") {
     description = "Run the native host and verify lifecycle and callback ownership."
     dependsOn("build_host")
     commandLine(hostBuild.get().file("portability_host$suffix").asFile.absolutePath)
+}
+
+tasks.register<Exec>("configure_ios_host") {
+    group = "jnative"
+    description = "Configure the embedding example against the iPhoneOS SDK."
+    dependsOn("generate_native")
+    commandLine(
+        "cmake", "-S", file("src/host").absolutePath, "-B", iosHostBuild.get().asFile.absolutePath,
+        "-DCMAKE_SYSTEM_NAME=iOS", "-DCMAKE_OSX_SYSROOT=iphoneos", "-DCMAKE_OSX_ARCHITECTURES=arm64",
+        "-DCMAKE_BUILD_TYPE=${configuration.get()}",
+        "-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=${iosHostBuild.get().asFile.absolutePath}/lib",
+        "-DJNATIVE_PROJECT=${layout.buildDirectory.dir("native").get().asFile.absolutePath}"
+    )
+}
+
+tasks.register<Exec>("verify_ios_host") {
+    group = "verification"
+    description = "Link the iPhoneOS ARM64 application, runtime and platform into the C++ host."
+    dependsOn("configure_ios_host")
+    commandLine("cmake", "--build", iosHostBuild.get().asFile.absolutePath, "--config", configuration.get(),
+        "--target", "portability_host")
 }
 
 tasks.named("check") {

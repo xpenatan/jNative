@@ -19,7 +19,8 @@ import java.util.Objects;
  * @param buildRoot                 required root for generated project and build output
  * @param generatedSourcesDirectory C++ source directory, or null for {@code buildRoot/native/src}
  * @param releaseDirectory          executable directory override, or null for {@code buildRoot/native/debug}
- *                                  in Debug and {@code buildRoot/native/release} in Release
+ *                                  in Debug and {@code buildRoot/native/release} in Release.
+ *                                  Web builds use {@code native/web/debug} or {@code native/web/release}.
  * @param targetFileName            executable base name without a path or platform-specific extension
  * @param buildType                 native compiler configuration
  * @param debugInformation          whether generated code should retain Java source debug information
@@ -230,13 +231,12 @@ public record NativeBuildRequest(
                         ? buildRoot.resolve("native/src")
                         : BuildPaths.absolute(
                         generatedSourcesDirectory, "generatedSourcesDirectory");
+        Objects.requireNonNull(nativeOptions, "nativeOptions");
         releaseDirectory =
                 releaseDirectory == null
-                        ? buildRoot.resolve(
-                        buildType == BuildType.DEBUG ? "native/debug" : "native/release")
+                        ? nativeOptions.outputDirectory(buildRoot.resolve("native"), buildType)
                         : BuildPaths.absolute(releaseDirectory, "releaseDirectory");
         targetFileName = BuildPaths.fileName(targetFileName);
-        Objects.requireNonNull(nativeOptions, "nativeOptions");
         Objects.requireNonNull(consoleMode, "consoleMode");
         Objects.requireNonNull(sourceLayout, "sourceLayout");
         Objects.requireNonNull(diagnostics, "diagnostics");

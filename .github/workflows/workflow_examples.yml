@@ -1,0 +1,93 @@
+name: Platform examples
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: examples-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  examples:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            runner: windows-2022
+            target: windows
+            command: .\gradlew.bat verify_host
+          - name: Linux x64
+            runner: ubuntu-24.04
+            target: linux
+            command: bash ./gradlew verify_host
+          - name: macOS
+            runner: macos-15
+            target: macos
+            command: bash ./gradlew verify_macos
+          - name: iOS Simulator
+            runner: macos-15
+            target: simulator
+            command: bash ./gradlew verify_ios_simulator
+          - name: iPhoneOS ARM64 compile and link
+            runner: macos-15
+            target: iphoneos
+            command: bash ./gradlew build_ios :samples:portability:verify_ios_host
+          - name: Android emulator and ARM64 build
+            runner: ubuntu-24.04
+            target: android
+          - name: WebAssembly in Chrome
+            runner: ubuntu-24.04
+            target: web
+            command: bash ./gradlew :samples:diagnostics:verify_web -PwebTestBrowser=google-chrome
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+      - name: Select MinGW and its symbol tools
+        if: matrix.target == 'windows'
+        run: |
+          $bin = Split-Path (Get-Command mingw32-make.exe -ErrorAction Stop).Source
+          $bin >> $env:GITHUB_PATH
+      - name: Install Emscripten
+        if: matrix.target == 'web'
+        uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+        with:
+          version: '7.0.3'
+      - name: Boot an iPhone simulator
+        if: matrix.target == 'simulator'
+        run: |
+          udid=$(xcrun simctl list devices available --json | jq -er 'first(.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone")) | .udid)')
+          xcrun simctl bootstatus "$udid" -b
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+      - name: Validate all examples
+        if: matrix.target != 'android'
+        run: ${{ matrix.command }} -PnativeBuildType=RELEASE --max-workers=2 --stacktrace
+      - name: Enable Android emulator acceleration and select the NDK
+        if: matrix.target == 'android'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Run all examples on Android and build them for ARM64
+        if: matrix.target == 'android'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          ndk: 29.0.14206865
+          script: bash ./gradlew verify_android build_android -PnativeBuildType=RELEASE --max-workers=2 --stacktrace

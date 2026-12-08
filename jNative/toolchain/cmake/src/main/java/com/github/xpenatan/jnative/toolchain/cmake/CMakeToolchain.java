@@ -1,6 +1,7 @@
 package com.github.xpenatan.jnative.toolchain.cmake;
 
 import com.github.xpenatan.jnative.*;
+import com.github.xpenatan.jnative.internal.AndroidNdk;
 import com.github.xpenatan.jnative.internal.Json;
 import com.github.xpenatan.jnative.internal.NativePaths;
 import java.io.File;
@@ -45,7 +46,7 @@ public final class CMakeToolchain {
                         project.directory(),
                         project.targetFileName(),
                         buildType,
-                        project.directory().resolve(buildType.name().toLowerCase(Locale.ROOT)),
+                        options.outputDirectory(project.directory(), buildType),
                         options,
                         null,
                         log);
@@ -58,7 +59,7 @@ public final class CMakeToolchain {
 
     private static NativeDiagnosticsBundle currentBundle(
             Path project, NativeArtifact artifact, BuildType type) {
-        if(artifact.kind() != NativeArtifactKind.EXECUTABLE) return null;
+        if(artifact.kind() != NativeArtifactKind.EXECUTABLE && artifact.kind() != NativeArtifactKind.PACKAGE) return null;
         Path settings = artifact.buildDirectory().resolve("jnative-diagnostics.properties");
         try {
             if(Files.isRegularFile(settings)
@@ -66,15 +67,13 @@ public final class CMakeToolchain {
         } catch(IOException error) {
             throw new CompilerException("JN4100 Cannot read diagnostics capability", error);
         }
-        return bundle(project, type);
+        return bundle(project, artifact.buildDirectory(), type);
     }
 
-    private static NativeDiagnosticsBundle bundle(Path project, BuildType type) {
-        Path pointer =
-                project.resolve(
-                        "diagnostics/latest-"
-                                + (type == BuildType.DEBUG ? "Debug" : "Release")
-                                + ".txt");
+    private static NativeDiagnosticsBundle bundle(Path project, Path buildDirectory, BuildType type) {
+        String config = type == BuildType.DEBUG ? "Debug" : "Release";
+        Path pointer = buildDirectory.resolve("jnative-bundle-" + config + ".txt");
+        if(!Files.exists(pointer)) pointer = project.resolve("diagnostics/latest-" + config + ".txt");
         if(!Files.exists(pointer)) return null; // Legacy retained project.
         try {
             String id = Files.readString(pointer).strip();
@@ -183,10 +182,48 @@ public final class CMakeToolchain {
             Boolean pauseOnExit,
             BuildLog log) {
         validateArguments(options);
+        var configureArguments = new ArrayList<String>();
+        boolean windows = System.getProperty("os.name").startsWith("Windows");
+        boolean rawGenerator = options.cmakeArguments().stream().anyMatch(argument -> argument.startsWith("-G"));
+        switch(options.platform()) {
+            case ANDROID -> {
+                configureArguments.add("-DANDROID_ABI=" + options.androidAbi());
+                if(!hasToolchain(options.cmakeArguments()))
+                    configureArguments.add("-DCMAKE_TOOLCHAIN_FILE=" + AndroidNdk.toolchain());
+                if(windows && !rawGenerator && options.generator().isEmpty()
+                        && System.getenv().getOrDefault("CMAKE_GENERATOR", "").isBlank()) {
+                    Path ninja = findExecutable("ninja");
+                    if(ninja == null) ninja = AndroidNdk.sdkTool("cmake", "bin/ninja.exe");
+                    if(ninja != null) {
+                        configureArguments.addAll(List.of("-G", "Ninja", "-DCMAKE_MAKE_PROGRAM=" + ninja));
+                        rawGenerator = true;
+                    }
+                }
+            }
+            case MACOS, IOS, IOS_SIMULATOR -> {
+                boolean macHost = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("mac");
+                if(!macHost && !hasToolchain(options.cmakeArguments()))
+                    throw new CompilerException("JN3020 Apple targets require a Mac with Xcode or an explicit Apple SDK toolchain.");
+                boolean mac = options.platform() == NativePlatform.MACOS;
+                configureArguments.add("-DCMAKE_SYSTEM_NAME=" + (mac ? "Darwin" : "iOS"));
+                String sdk = mac ? "macosx" : options.platform() == NativePlatform.IOS ? "iphoneos" : "iphonesimulator";
+                configureArguments.add("-DCMAKE_OSX_SYSROOT=" + sdk);
+                if(options.platform() == NativePlatform.IOS) configureArguments.add("-DCMAKE_OSX_ARCHITECTURES=arm64");
+                if(macHost && options.platform() == NativePlatform.IOS_SIMULATOR) {
+                    String arch = System.getProperty("os.arch");
+                    configureArguments.add("-DCMAKE_OSX_ARCHITECTURES=" +
+                            (arch.equals("aarch64") || arch.equals("arm64") ? "arm64" : "x86_64"));
+                }
+            }
+            default -> {}
+        }
+        configureArguments.addAll(options.cmakeArguments());
+        if(options.platform() == NativePlatform.WEB && !hasToolchain(configureArguments))
+            configureArguments.add("-DCMAKE_TOOLCHAIN_FILE=" + emscriptenToolchain());
         Path build =
                 buildDirectory(
                         project.resolve("b").resolve(type.name().toLowerCase(Locale.ROOT)),
-                        configurationKey(project, options));
+                        configurationKey(project, options, configureArguments));
         if(!Files.isRegularFile(project.resolve("CMakeLists.txt")))
             throw new CompilerException("JN3001 Generated CMakeLists.txt is missing: " + project);
         try {
@@ -209,17 +246,16 @@ public final class CMakeToolchain {
                     inputs,
                     target,
                     build,
-                    !metadata.getProperty("native.symbols", "AUTO").equals("NONE")
-                            || metadata.getProperty("stack.traces", "NATIVE").contains("NATIVE")
-                            || metadata.getProperty("stack.traces", "NATIVE").equals("BOTH")
-                            || !metadata.getProperty("crash.reports", "LOCAL").equals("OFF"));
+                    options.platform() != NativePlatform.WEB
+                            && (!metadata.getProperty("native.symbols", "AUTO").equals("NONE")
+                                || metadata.getProperty("stack.traces", "NATIVE").contains("NATIVE")
+                                || metadata.getProperty("stack.traces", "NATIVE").equals("BOTH")
+                                || !metadata.getProperty("crash.reports", "LOCAL").equals("OFF")));
             NativePaths.validate(
                     outputDirectory.resolve(target));
         } catch(IOException e) {
             throw new CompilerException("JN4010 Cannot validate native build paths", e);
         }
-        boolean windows =
-                System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("windows");
         String configuration = type == BuildType.DEBUG ? "Debug" : "Release";
         var configure =
                 new ArrayList<>(
@@ -248,20 +284,22 @@ public final class CMakeToolchain {
         String generator = options.generator();
         if(pauseOnExit != null)
             configure.add("-DJNATIVE_PAUSE_ON_EXIT=" + (pauseOnExit ? "ON" : "OFF"));
-        boolean rawGenerator =
-                options.cmakeArguments().stream().anyMatch(argument -> argument.startsWith("-G"));
         if(rawGenerator && !generator.isEmpty())
             throw new IllegalArgumentException("Choose generator() or a raw -G argument, not both");
         if(!rawGenerator) {
-            if(generator.isEmpty())
+            if(generator.isEmpty()) {
+                String defaultGenerator = windows ? "MinGW Makefiles" : "Unix Makefiles";
+                if(windows && options.platform() == NativePlatform.WEB
+                        && findExecutable("mingw32-make") == null && findExecutable("ninja") != null)
+                    defaultGenerator = "Ninja";
                 generator =
                         System.getenv()
                                 .getOrDefault(
-                                        "CMAKE_GENERATOR",
-                                        windows ? "MinGW Makefiles" : "Unix Makefiles");
+                                        "CMAKE_GENERATOR", defaultGenerator);
+            }
             configure.addAll(List.of("-G", generator));
         }
-        configure.addAll(options.cmakeArguments());
+        configure.addAll(configureArguments);
         try {
             Path queries = build.resolve(".cmake/api/v1/query");
             Files.createDirectories(queries);
@@ -274,6 +312,29 @@ public final class CMakeToolchain {
         verifyConfiguration(build, project, configuration);
         saveToolchainIdentity(build, project);
         NativeArtifact artifact = artifactPath(build, configuration, outputDirectory);
+        if(options.platform() != NativePlatform.HOST) {
+            Path capabilities = build.resolve("jnative-capabilities-" + configuration + ".properties");
+            var values = new Properties();
+            try(var reader = Files.newBufferedReader(capabilities)) {
+                values.load(reader);
+            } catch(IOException error) {
+                throw new CompilerException("JN3020 Cannot verify native target: " + capabilities, error);
+            }
+            String expected = switch(options.platform()) {
+                case WEB -> "Emscripten";
+                case ANDROID -> "Android";
+                case IOS, IOS_SIMULATOR -> "iOS";
+                case MACOS -> "Darwin";
+                default -> throw new AssertionError(options.platform());
+            };
+            if(!values.getProperty("target", "").startsWith(expected + "/"))
+                throw new CompilerException("JN3020 Selected platform requires a " + expected + " CMake toolchain");
+            if(options.platform() == NativePlatform.ANDROID && !options.androidAbi().equals(values.getProperty("android.abi")))
+                throw new CompilerException("JN3020 Configured Android toolchain ABI differs from ANDROID_ABI=" + options.androidAbi());
+            if(expected.equals("iOS") && (options.platform() == NativePlatform.IOS_SIMULATOR)
+                    != values.getProperty("apple.sdk", "").toLowerCase(Locale.ROOT).contains("iphonesimulator"))
+                throw new CompilerException("JN3020 Selected iOS SDK does not match " + options.platform());
+        }
         var command =
                 new ArrayList<>(
                         List.of(
@@ -592,7 +653,30 @@ public final class CMakeToolchain {
                         + "Use the builder's buildRoot, buildType and releaseDirectory settings; configure an exported project directly for independent builds.");
     }
 
-    private static String configurationKey(Path project, NativeOptions options) {
+    private static boolean hasToolchain(List<String> arguments) {
+        return arguments.stream().anyMatch(argument -> argument.equals("--toolchain")
+                || argument.startsWith("--toolchain=")
+                || argument.matches("(?:-D)?CMAKE_TOOLCHAIN_FILE(?::[^=]+)?=.*"))
+                || !System.getenv().getOrDefault("CMAKE_TOOLCHAIN_FILE", "").isBlank();
+    }
+
+
+    private static Path emscriptenToolchain() {
+        var roots = new ArrayList<Path>();
+        Path compiler = findExecutable("emcc");
+        if(compiler != null) roots.add(compiler.getParent());
+        String sdk = System.getenv("EMSDK");
+        if(sdk != null && !sdk.isBlank()) roots.add(Path.of(sdk, "upstream", "emscripten"));
+        String emscripten = System.getenv("EMSCRIPTEN");
+        if(emscripten != null && !emscripten.isBlank()) roots.add(Path.of(emscripten));
+        for(Path root : roots) {
+            Path file = root.resolve("cmake/Modules/Platform/Emscripten.cmake");
+            if(Files.isRegularFile(file)) return file.toAbsolutePath().normalize();
+        }
+        throw new CompilerException("JN3020 Emscripten SDK not found. Activate emsdk_env or supply an Emscripten CMake toolchain file.");
+    }
+
+    private static String configurationKey(Path project, NativeOptions options, List<String> configureArguments) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             var values =
@@ -616,7 +700,8 @@ public final class CMakeToolchain {
                             "CMAKE_GENERATOR_PLATFORM",
                             "CMAKE_GENERATOR_TOOLSET"))
                 values.add(System.getenv().getOrDefault(name, ""));
-            values.addAll(options.cmakeArguments());
+            if(options.platform() != NativePlatform.HOST) values.add(options.platform().name());
+            values.addAll(configureArguments);
             for(String value : values) {
                 digest.update(value.getBytes(StandardCharsets.UTF_8));
                 digest.update((byte)0);
@@ -625,7 +710,7 @@ public final class CMakeToolchain {
                     new LinkedHashSet<>(List.of(options.cmake(), "c++", "g++", "clang++", "cl"));
             if(!System.getenv().getOrDefault("CXX", "").isBlank())
                 commands.add(System.getenv("CXX"));
-            for(String argument : options.cmakeArguments())
+            for(String argument : configureArguments)
                 if(argument.matches("-DCMAKE_(C|CXX)_COMPILER(?::[^=]+)?=.*"))
                     commands.add(argument.substring(argument.indexOf('=') + 1));
             for(String command : commands) {
@@ -635,14 +720,14 @@ public final class CMakeToolchain {
                     digest.update(Files.readAllBytes(executable));
                 }
             }
-            for(int i = 0; i < options.cmakeArguments().size(); ++i) {
-                String value = options.cmakeArguments().get(i);
+            for(int i = 0; i < configureArguments.size(); ++i) {
+                String value = configureArguments.get(i);
                 String path =
                         value.startsWith("--toolchain=")
                                 ? value.substring(12)
                                 : value.equals("--toolchain")
-                                && i + 1 < options.cmakeArguments().size()
-                                ? options.cmakeArguments().get(++i)
+                                && i + 1 < configureArguments.size()
+                                ? configureArguments.get(++i)
                                 : value.startsWith("-DCMAKE_TOOLCHAIN_FILE=")
                                 ? value.substring(
                                 "-DCMAKE_TOOLCHAIN_FILE=".length())

@@ -1,6 +1,15 @@
 # Probe the selected target compiler with its current toolchain, sysroot, flags,
 # language mode and configuration. These compile/link checks never run target code.
 include(CheckCXXSourceCompiles)
+# Some Apple Clang installations still default to C++98 outside Xcode projects.
+if(APPLE AND CMAKE_CXX_STANDARD_COMPUTED_DEFAULT STREQUAL "98" AND NOT DEFINED CMAKE_CXX_STANDARD
+        AND NOT DEFINED CMAKE_XCODE_ATTRIBUTE_CLANG_CXX_LANGUAGE_STANDARD)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" _jn_config)
+    set(_jn_language_flags "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${_jn_config}}")
+    if(NOT _jn_language_flags MATCHES "(^| )(-std=|-ansi( |$))")
+        set(CMAKE_CXX_STANDARD 17)
+    endif()
+endif()
 set(JNATIVE_ATOMIC_LIBRARIES "" CACHE STRING "Target libraries needed for atomic operations, for example atomic")
 set(_jn_saved_required_libraries "${CMAKE_REQUIRED_LIBRARIES}")
 list(APPEND CMAKE_REQUIRED_LIBRARIES ${JNATIVE_ATOMIC_LIBRARIES})
@@ -35,7 +44,7 @@ int main() {
 }
 ]=] _jn_common)
 if(NOT _jn_common)
-    message(FATAL_ERROR "The selected C++ mode/toolchain lacks required runtime facilities (fixed-width integers, IEEE arithmetic, atomics, ownership, RTTI or exceptions). If atomics require a target support library, set JNATIVE_ATOMIC_LIBRARIES. Adjust your toolchain settings; jNative does not change the language standard.")
+    message(FATAL_ERROR "The selected C++ mode/toolchain lacks required runtime facilities (fixed-width integers, IEEE arithmetic, atomics, ownership, RTTI or exceptions). If atomics require a target support library, set JNATIVE_ATOMIC_LIBRARIES. Select a supported compiler mode with CMAKE_CXX_STANDARD or your toolchain settings.")
 endif()
 set(_jn_use_unique 0)
 set(_jn_use_charconv 0)
@@ -65,6 +74,8 @@ set(CMAKE_REQUIRED_LIBRARIES "${_jn_saved_required_libraries}")
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jnative-capabilities-$<CONFIG>.properties" CONTENT
 "compiler=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}
 target=${CMAKE_SYSTEM_NAME}/${CMAKE_SYSTEM_PROCESSOR}
+apple.sdk=${CMAKE_OSX_SYSROOT}
+android.abi=${CMAKE_ANDROID_ARCH_ABI}
 pointer.bytes=${CMAKE_SIZEOF_VOID_P}
 probes.link=${_jn_link_probes}
 standard.requested=${CMAKE_CXX_STANDARD}

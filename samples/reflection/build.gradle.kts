@@ -42,6 +42,13 @@ tasks.register<JavaExec>("build_native") {
     args("build")
 }
 
+apply(from = project(":samples:tools").file("web.gradle.kts"))
+apply(from = project(":samples:tools").file("platforms.gradle.kts"))
+
+tasks.named<JavaExec>("build_web") {
+    mainClass.set(builderMainClass)
+}
+
 tasks.register<JavaExec>("run_jvm") {
     group = "jnative"
     description = "Run the reflection sample on the JVM."

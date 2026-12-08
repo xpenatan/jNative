@@ -28,7 +28,7 @@ public final class BuildNativeInterop {
 
     public static void main(String[] args) {
         if(args.length > 1)
-            throw new IllegalArgumentException("Expected describe, generate, or build");
+            throw new IllegalArgumentException("Expected describe, generate, build, or web");
         var builder =
                 builder(
                         Path.of("").toAbsolutePath(),
@@ -46,7 +46,11 @@ public final class BuildNativeInterop {
                 var generated = builder.generate();
                 System.out.println("Executable: " + builder.compile(generated).executable());
             }
-            default -> throw new IllegalArgumentException("Expected describe, generate, or build");
+            case "web" -> {
+                var compiled = builder.platform(NativePlatform.WEB).build();
+                System.out.println("Browser entry point: " + compiled.artifact().path());
+            }
+            default -> throw new IllegalArgumentException("Expected describe, generate, build, or web");
         }
     }
 }

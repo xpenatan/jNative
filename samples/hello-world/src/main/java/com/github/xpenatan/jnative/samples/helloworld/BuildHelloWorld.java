@@ -3,6 +3,7 @@ package com.github.xpenatan.jnative.samples.helloworld;
 import com.github.xpenatan.jnative.BuildLog;
 import com.github.xpenatan.jnative.BuildType;
 import com.github.xpenatan.jnative.NativeBuilder;
+import com.github.xpenatan.jnative.NativePlatform;
 
 import java.nio.file.Path;
 import java.util.Locale;
@@ -17,7 +18,7 @@ public final class BuildHelloWorld {
     public static void main(String[] args) {
         if(args.length > 1) {
             throw new IllegalArgumentException(
-                    "Expected at most one mode: describe, generate, or build");
+                    "Expected at most one mode: describe, generate, build, or web");
         }
 
         NativeBuilder builder =
@@ -52,8 +53,12 @@ public final class BuildHelloWorld {
                 var compiled = builder.compile(generated);
                 System.out.println("Executable: " + compiled.executable());
             }
+            case "web" -> {
+                var compiled = builder.platform(NativePlatform.WEB).build();
+                System.out.println("Browser entry point: " + compiled.artifact().path());
+            }
             default -> throw new IllegalArgumentException(
-                    "Unknown mode: " + mode + ". Expected describe, generate, or build.");
+                    "Unknown mode: " + mode + ". Expected describe, generate, build, or web.");
         }
     }
 }

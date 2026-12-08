@@ -1,6 +1,7 @@
 # Portability
 
 `./gradlew :samples:portability:run_native` builds a standalone executable.
+`./gradlew :samples:portability:run_web` builds the standalone application with Emscripten and opens it in a browser.
 `./gradlew :samples:portability:run_host` builds a native parent that links the
 same generated classes using `jNative::Application`. The host retains control
 after Java main returns and checks shutdown before unloading.

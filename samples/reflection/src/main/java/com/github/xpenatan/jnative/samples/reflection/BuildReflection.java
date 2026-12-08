@@ -27,7 +27,7 @@ public final class BuildReflection {
 
     public static void main(String[] args) {
         if(args.length > 1)
-            throw new IllegalArgumentException("Expected describe, generate, or build");
+            throw new IllegalArgumentException("Expected describe, generate, build, or web");
         var builder =
                 builder(Path.of(System.getProperty("jnative.buildRoot", "build")))
                         .buildType(
@@ -38,7 +38,13 @@ public final class BuildReflection {
             case "describe" -> System.out.println(builder.request());
             case "generate" -> System.out.println(builder.generate().request().generatedSourcesDirectory());
             case "build" -> System.out.println(builder.build().executable());
-            default -> throw new IllegalArgumentException("Expected describe, generate, or build");
+            case "web" -> {
+                var compiled = builder.platform(NativePlatform.WEB)
+                        .consoleMode(ConsoleMode.NORMAL)
+                        .build();
+                System.out.println("Browser entry point: " + compiled.artifact().path());
+            }
+            default -> throw new IllegalArgumentException("Expected describe, generate, build, or web");
         }
     }
 }

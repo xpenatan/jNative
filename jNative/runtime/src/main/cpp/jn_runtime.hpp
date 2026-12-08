@@ -676,6 +676,7 @@ JNATIVE_FORCEINLINE auto invoke_bounded_native(Call&& call, Args... args) -> dec
 }
 [[noreturn]] void throw_object(Object* object);
 void print_stack_trace(Object* object, Object* stream = nullptr);
+void print_stack_trace(Object* object, Object* stream, const char* event);
 void add_suppressed(Object* object, Object* suppressed);
 Object* get_suppressed(Object* object);
 Object* system_property(Object* key, Object* fallback);

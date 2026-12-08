@@ -9,6 +9,7 @@ From the repository root:
 ~~~powershell
 .\gradlew.bat :samples:reflection:run_jvm
 .\gradlew.bat :samples:reflection:run_native
+.\gradlew.bat :samples:reflection:run_web
 ~~~
 
 On Linux use ./gradlew. The Windows executable is

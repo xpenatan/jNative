@@ -17,14 +17,28 @@
 #else
 #include <dlfcn.h>
 #include <pthread.h>
+#ifdef __ANDROID__
+#include <unwind.h>
+#else
 #include <execinfo.h>
+#endif
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if defined(__aarch64__)
+#include <mach/arm/thread_status.h>
+#endif
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <sys/ucontext.h>
+#else
 #include <sys/syscall.h>
-#include <unistd.h>
 #include <ucontext.h>
+#endif
+#include <unistd.h>
 #endif
 
 extern "C" { volatile char jnative_live_build_identity[33]{}; }
@@ -48,6 +62,10 @@ std::uintptr_t main_start=0,main_end=0;
 std::uint64_t thread_id() {
 #ifdef _WIN32
     return GetCurrentThreadId();
+#elif defined(__APPLE__)
+    std::uint64_t tid = 0;
+    pthread_threadid_np(nullptr, &tid);
+    return tid;
 #else
     return static_cast<std::uint64_t>(syscall(SYS_gettid));
 #endif
@@ -56,6 +74,11 @@ std::uint64_t thread_id() {
 #ifdef _WIN32
     wchar_t buffer[32768];auto n=GetModuleFileNameW(nullptr,buffer,32768);
     return n ? ::jnative::platform::Path(std::wstring(buffer,n)) : ::jnative::platform::Path{};
+#elif defined(__APPLE__)
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::vector<char> path(size);
+    return size && _NSGetExecutablePath(path.data(), &size) == 0 ? platform::Path(path.data()) : platform::Path{};
 #else
     char buffer[4096];auto n=readlink("/proc/self/exe",buffer,sizeof(buffer));
     return n>0 ? ::jnative::platform::Path(std::string(buffer,n)) : ::jnative::platform::Path{};
@@ -76,14 +99,37 @@ std::shared_ptr<const Module> identify(std::uintptr_t address) {
     base=reinterpret_cast<std::uintptr_t>(info.dli_fbase);path=info.dli_fname;
 #endif
     std::lock_guard<std::mutex> lock(modules_mutex);
-    auto modified=::jnative::platform::last_write_time(path);
-    auto size=::jnative::platform::file_size(path);
+    std::error_code error;
+    auto file=platform::file_info(path,error);
+    // System libraries may live exclusively in the Apple dyld shared cache.
+    if(error || !file.regular) return {};
+    auto modified=file.modified;
+    auto size=file.size;
     auto found=modules.find(base);
     if(found!=modules.end() && found->second.module->name==path.filename().u8string()
             && found->second.modified==modified && found->second.size==size) return found->second.module;
     auto module=std::make_shared<Module>();
     module->base=base;module->name=path.filename().u8string();
     module->sha256=hash_file(path);module->preferred=preferred_base(path,base);
+#ifdef __APPLE__
+    // dladdr returns the in-memory Mach header. Read the selected slice rather
+    // than guessing the architecture or using an offset in a universal file.
+    auto header = reinterpret_cast<const mach_header_64*>(base);
+    if(header->magic == MH_MAGIC_64) {
+        auto cmd = reinterpret_cast<const load_command*>(header + 1);
+        for(unsigned i = 0; i < header->ncmds; ++i) {
+            if(cmd->cmd == LC_SEGMENT_64) {
+                auto segment = reinterpret_cast<const segment_command_64*>(cmd);
+                if(std::strncmp(segment->segname, "__TEXT", 16) == 0) {
+                    module->preferred = segment->vmaddr;
+                    module->end = base + segment->vmsize;
+                    break;
+                }
+            }
+            cmd = reinterpret_cast<const load_command*>(reinterpret_cast<const char*>(cmd) + cmd->cmdsize);
+        }
+    }
+#endif
     modules[base]={module,modified,size};
     return module;
 }
@@ -182,21 +228,44 @@ constexpr int crash_signals[5]{SIGSEGV,SIGBUS,SIGILL,SIGFPE,SIGABRT};
 thread_local void* alternate_stack=nullptr;
 thread_local stack_t previous_stack{};
 thread_local unsigned diagnostic_attachments=0;
+thread_local std::uint64_t attached_tid=0;
+// Publish only a complete JSON string to a handler interrupting a rename.
+thread_local char escaped_thread_names[2][1539]{};
+thread_local volatile sig_atomic_t current_name=0;
 void fatal_signal(int signal,siginfo_t* information,void* raw) {
     if(handling.test_and_set()) _exit(128+signal);
     auto* context=static_cast<ucontext_t*>(raw);
-#if defined(__x86_64__)
+#if defined(__APPLE__) && defined(__aarch64__)
+    std::uintptr_t pc=arm_thread_state64_get_pc(context->uc_mcontext->__ss);
+#elif defined(__APPLE__) && defined(__x86_64__)
+    std::uintptr_t pc=context->uc_mcontext->__ss.__rip;
+#elif defined(__aarch64__)
+    std::uintptr_t pc=context->uc_mcontext.pc;
+#elif defined(__arm__)
+    std::uintptr_t pc=context->uc_mcontext.arm_pc;
+#elif defined(__i386__)
+    std::uintptr_t pc=context->uc_mcontext.gregs[REG_EIP];
+#elif defined(__x86_64__)
     std::uintptr_t pc=static_cast<std::uintptr_t>(context->uc_mcontext.gregs[REG_RIP]);
 #else
     std::uintptr_t pc=0;
 #endif
     char bytes[8192];char* end=append_text(bytes,fallback_prefix);
-    end=append_number(end,static_cast<std::uint64_t>(syscall(SYS_gettid)));
+    end=append_number(end,attached_tid);
+    const char* name=escaped_thread_names[current_name];
+    std::atomic_signal_fence(std::memory_order_acquire);
+    if(name[0]) {
+        end=append_text(end,",\"threadName\":"); end=append_text(end,name);
+    }
     end=append_text(end,",\"signal\":");end=append_number(end,signal);
     end=append_text(end,",\"frames\":[{\"pc\":\"");end=append_hex(end,pc);
     end=append_text(end,"\",\"kind\":\"instruction\"");
     if(pc>=main_start && pc<main_end) {end=append_text(end,",\"module\":");end=append_text(end,main_module_json);}
+#if defined(__ANDROID__) || defined(__APPLE__)
+    end=append_text(end,"}],\"status\":\"context-only; captured the faulting instruction\"}\n");
+#else
     end=append_text(end,"}],\"status\":\"context-only; inspect system core for other frames\"}\n");
+#endif
     if(fallback_fd>=0) {auto ignored=write(fallback_fd,bytes,static_cast<std::size_t>(end-bytes));(void)ignored;}
     for(unsigned i=0;i<5;i++) if(crash_signals[i]==signal) {
         const auto& previous=previous_actions[i];
@@ -206,7 +275,7 @@ void fatal_signal(int signal,siginfo_t* information,void* raw) {
         }
     }
     struct sigaction action{};action.sa_handler=SIG_DFL;sigemptyset(&action.sa_mask);sigaction(signal,&action,nullptr);
-    syscall(SYS_tgkill,getpid(),syscall(SYS_gettid),signal);
+    raise(signal);
     // The signal is pending until this handler returns.
 }
 void terminate_capture() noexcept { raise(SIGABRT);_exit(134); }
@@ -228,8 +297,19 @@ void diagnostics_thread_name(const std::string& name) noexcept {
             if(size>0)MultiByteToWideChar(CP_UTF8,0,thread_name.data(),int(thread_name.size()),&wide[0],size);
             set(GetCurrentThread(),wide.c_str());
         }
+#elif defined(__APPLE__)
+        pthread_setname_np(thread_name.substr(0,63).c_str());
 #else
         pthread_setname_np(pthread_self(),thread_name.substr(0,15).c_str());
+#endif
+#ifndef _WIN32
+        auto escaped = diagnostics::quote(thread_name);
+        auto next = 1 - current_name;
+        if(escaped.size() < sizeof(escaped_thread_names[next])) {
+            std::strcpy(escaped_thread_names[next], escaped.c_str());
+            std::atomic_signal_fence(std::memory_order_release);
+            current_name = next;
+        }
 #endif
     }catch(...) {}
 }
@@ -241,6 +321,16 @@ NativeTrace capture_native_trace() noexcept {
         void* frames[66]{};
 #ifdef _WIN32
         auto count=static_cast<int>(RtlCaptureStackBackTrace(1,65,frames,nullptr));
+#elif defined(__ANDROID__)
+        struct Cursor { void** frames; int count; } cursor{frames,0};
+        _Unwind_Backtrace([](_Unwind_Context* context, void* data) {
+            auto& cursor = *static_cast<Cursor*>(data);
+            auto pc = _Unwind_GetIP(context);
+            if(pc) cursor.frames[cursor.count++] = reinterpret_cast<void*>(pc);
+            return cursor.count == 66 ? _URC_END_OF_STACK : _URC_NO_REASON;
+        }, &cursor);
+        int count=std::max(0,cursor.count-1);
+        std::memmove(frames,frames+1,static_cast<std::size_t>(count)*sizeof(void*));
 #else
         int count=backtrace(frames,66);
         if(count>0) {--count;std::memmove(frames,frames+1,static_cast<std::size_t>(count)*sizeof(void*));}
@@ -279,7 +369,25 @@ const char* platform_name() {
 #ifdef _WIN32
     return "windows-x64";
 #else
-    return "linux-x64";
+#if defined(__ANDROID__)
+#define JN_OS_NAME "android"
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+#define JN_OS_NAME "ios"
+#elif defined(__APPLE__)
+#define JN_OS_NAME "macos"
+#else
+#define JN_OS_NAME "linux"
+#endif
+#if defined(__aarch64__)
+    return JN_OS_NAME "-arm64";
+#elif defined(__arm__)
+    return JN_OS_NAME "-arm";
+#elif defined(__i386__)
+    return JN_OS_NAME "-x86";
+#else
+    return JN_OS_NAME "-x64";
+#endif
+#undef JN_OS_NAME
 #endif
 }
 }
@@ -327,6 +435,7 @@ void diagnostics_attach_thread() noexcept {
     ULONG bytes=32768;SetThreadStackGuarantee(&bytes);
 #else
     if(diagnostic_attachments++>0) return;
+    attached_tid=thread_id();
     stack_t current{};if(sigaltstack(nullptr,&current)!=0 || !(current.ss_flags&SS_DISABLE)) return;
     void* memory=mmap(nullptr,65536,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
     if(memory==MAP_FAILED)return;
@@ -363,11 +472,20 @@ DiagnosticSession::DiagnosticSession() noexcept {
             if(!size || size>=32768) return;
             report_directory=::jnative::platform::Path(local)/L"jNative"/executable.stem()/L"crashes";
 #else
+#ifdef __APPLE__
+            const char* home=std::getenv("HOME");
+            if(!home) return;
+            report_directory=platform::Path(home)/"Library"/"Application Support";
+#elif defined(__ANDROID__)
+            const char* temporary=std::getenv("TMPDIR");
+            report_directory=platform::Path(temporary && *temporary ? temporary : "/data/local/tmp");
+#else
             const char* state=std::getenv("XDG_STATE_HOME");
             const char* home=std::getenv("HOME");
             if(state) report_directory=state;
             else if(home) report_directory=::jnative::platform::Path(home)/".local/state";
             else return;
+#endif
             report_directory/=::jnative::platform::Path("jnative")/executable.stem()/"crashes";
 #endif
         }
@@ -397,6 +515,10 @@ DiagnosticSession::DiagnosticSession() noexcept {
         if(module) {
             std::string text=module->json();
             if(text.size()<sizeof(main_module_json)) std::strcpy(main_module_json,text.c_str());
+            main_start=main_end=0;
+#ifdef __APPLE__
+            main_start=module->base; main_end=module->end;
+#else
             ::jnative::platform::InputFile maps("/proc/self/maps");std::string line;
             while(std::getline(maps,line)) if(line.find(executable.string())!=std::string::npos) {
                 unsigned long long start=0,end=0;
@@ -405,8 +527,13 @@ DiagnosticSession::DiagnosticSession() noexcept {
                     if(end>main_end) main_end=end;
                 }
             }
+#endif
         }
+#if defined(__APPLE__) || defined(__ANDROID__)
+        capability=fallback_fd>=0 ? "posix-signal-context" : "unavailable";
+#else
         capability=fallback_fd>=0 ? "linux-context; system-core-if-configured" : "unavailable";
+#endif
         diagnostics_attach_thread();
         for(unsigned i=0;i<5;i++) {
             struct sigaction action{};action.sa_sigaction=fatal_signal;action.sa_flags=SA_SIGINFO|SA_ONSTACK;

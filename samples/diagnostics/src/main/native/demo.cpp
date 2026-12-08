@@ -3,15 +3,26 @@
 #include <chrono>
 #include <iostream>
 
-static volatile int* invalid_address = nullptr;
+#ifndef __EMSCRIPTEN__
+static volatile int* volatile invalid_address = nullptr;
+#endif
 
 extern "C" std::int32_t demo_action(std::int32_t mode) {
     if (mode == 1) {
+#ifdef __EMSCRIPTEN__
+        // Keep the fault as an observable instruction at this source location under LTO.
+        JNATIVE_DIAGNOSTIC_TRAP(); // Deliberate Wasm trap.
+#else
         *invalid_address = 42; // Deliberate isolated demonstration crash.
+#endif
     }
     if (mode == 2) {
         throw jnative::NativeException("Example failure from handwritten C++");
     }
+#ifdef __EMSCRIPTEN__
+    std::cout << "Capture capability: " << jnative::diagnostics_capability() << '\n';
+    std::cout << "Use Saved reports on this page to export a report.\n";
+#else
     auto directory = jnative::diagnostics_report_directory();
     auto reports = jnative::diagnostics::pending_reports(directory);
     if (mode == 3 && !reports.empty()) {
@@ -26,5 +37,6 @@ extern "C" std::int32_t demo_action(std::int32_t mode) {
             std::cout << "Run diagnostics-demo export to prepare a report for manual submission.\n";
         }
     }
+#endif
     return 0;
 }

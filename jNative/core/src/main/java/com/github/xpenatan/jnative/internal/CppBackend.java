@@ -121,6 +121,10 @@ public final class CppBackend implements NativeBackend {
                             "jn_diagnostics.hpp",
                             "jn_diagnostics.cpp",
                             "jn_diagnostics_none.cpp",
+                            "jn_diagnostics_web.cpp",
+                            "jn_web_capture.js",
+                            "jn_web_reports.js",
+                            "jn_web.html",
                             "jn_report_files.hpp",
                             "jn_diagnostic_common.hpp",
                             "jn_crash_protocol.hpp",
@@ -243,9 +247,18 @@ public final class CppBackend implements NativeBackend {
                                             Map.entry(
                                                     "platform.linux",
                                                     List.of("runtime/jn_platform_linux.cpp")),
+                                            Map.entry("platform.macos", List.of("runtime/jn_platform_linux.cpp")),
+                                            Map.entry("platform.ios", List.of("runtime/jn_platform_linux.cpp")),
+                                            Map.entry("platform.android", List.of("runtime/jn_platform_linux.cpp")),
+                                            Map.entry(
+                                                    "platform.emscripten",
+                                                    List.of("runtime/jn_platform_linux.cpp")),
                                             Map.entry(
                                                     "diagnostics.desktop",
                                                     List.of("runtime/jn_diagnostics.cpp")),
+                                            Map.entry(
+                                                    "diagnostics.web",
+                                                    List.of("runtime/jn_diagnostics_web.cpp")),
                                             Map.entry(
                                                     "diagnostics.disabled",
                                                     List.of("runtime/jn_diagnostics_none.cpp")),
@@ -283,6 +296,7 @@ public final class CppBackend implements NativeBackend {
             cmake.append("set(JNATIVE_TARGET_NAME ")
                     .append(CMakeToolchain.quoted(request.targetFileName()))
                     .append(")\n");
+            cmake.append("set(JNATIVE_GENERATED_PLATFORM ").append(request.nativeOptions().platform()).append(")\n");
             cmake.append("set(JNATIVE_DEFAULT_PAUSE ")
                     .append(request.consoleMode() == ConsoleMode.PAUSE_ON_EXIT ? "ON" : "OFF")
                     .append(")\n");
@@ -377,8 +391,23 @@ public final class CppBackend implements NativeBackend {
                                 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
                                 cmake --build build --config Release
 
-                            jNative does not select a C++ language standard. Pass -DCMAKE_CXX_STANDARD=20
-                            only when you choose that mode; toolchain and SDK settings are respected.
+                            An activated Emscripten SDK can build the same C++ for the browser.
+
+                                emcmake cmake -S . -B b/wasm -DCMAKE_BUILD_TYPE=Release
+                                cmake --build b/wasm --config Release
+
+                            Serve the files in web/release/ together. The HTML file starts the app.
+                            Emscripten pthreads require cross-origin isolation. Use emrun locally or
+                            serve over HTTPS with Cross-Origin-Opener-Policy: same-origin and
+                            Cross-Origin-Embedder-Policy: require-corp.
+
+                            Compile this project with --platform android, macos, ios-simulator or ios
+                            using the jNative CLI. Android builds use the NDK and default to arm64-v8a.
+                            The iPhoneOS SDK builds a static library for embedding. The iOS Simulator
+                            SDK builds a standalone executable that runs with xcrun simctl spawn.
+
+                            Pass -DCMAKE_CXX_STANDARD=20 to select a language mode. The compiler default
+                            is used unless Apple Clang defaults to C++98, where the project selects C++17.
                             JNATIVE_FEATURES=PORTABLE disables optional runtime helpers. AUTO probes the
                             actual compiler without running target code. Sources remain unchanged.
                             jnative-capabilities-<Config>.properties records the selected implementations.
@@ -397,7 +426,7 @@ public final class CppBackend implements NativeBackend {
                             and jn_app_shutdown. JN_BUSY leaves the runtime usable: join workers, detach
                             threads and release owned handles before retrying. Never unload while busy.
                             Library defaults leave diagnostics to the host; exception capture can be enabled
-                            explicitly on supported desktops. Fatal handlers and final-image symbol archives
+                            explicitly with a supported native provider. Fatal handlers and final-image symbol archives
                             must be owned by the final host executable.
                             jnative-sources.cmake and jnative-sources.json enumerate reusable sources.
                             jnative-artifact-<Config>.properties records the real target kind and path.
@@ -479,7 +508,9 @@ public final class CppBackend implements NativeBackend {
                             core collection. Set JNATIVE_CRASH_REPORTS=OFF to disable local crash recording.
                             Runtime JNATIVE_REPORT_DIR overrides the per-user report folder, and
                             JNATIVE_INCLUDE_DUMP=0 omits Windows memory dumps. A Java installation is not needed.
-                            MSVC/PDB, macOS and ARM64 diagnostics are not validated and are rejected.
+                            Android and Apple standalone targets record the faulting thread and instruction.
+                            The decoder uses NDK llvm-addr2line for Android or Xcode atos with archived
+                            DWARF for macOS and iOS. MSVC/PDB diagnostics require a separate provider.
 
                             Developer commands: jnative decode --report report.json --symbols /private/symbols
                             Add --from-dump for Windows minidump unwinding. Linux core-file decoding is unavailable;
@@ -537,8 +568,12 @@ public final class CppBackend implements NativeBackend {
                     request.nativeSymbols() != NativeSymbols.NONE
                             || request.stackTraces().nativeFrames()
                             || request.crashReports() != CrashReportMode.OFF);
-            NativePaths.validate(
-                    request.releaseDirectory().resolve(request.targetFileName() + ".exe"));
+            String extension = switch(request.nativeOptions().platform()) {
+                case WEB -> ".html";
+                case HOST -> System.getProperty("os.name").startsWith("Windows") ? ".exe" : "";
+                default -> "";
+            };
+            NativePaths.validate(request.releaseDirectory().resolve(request.targetFileName() + extension));
             ProjectFiles.installOwned(project, files);
             projects.add(project.resolve("jnative.manifest"));
             if(!fallbacks.isEmpty()) {

@@ -1,8 +1,8 @@
 # Explicit substitution provider
 
-The `library` module produces an ordinary dependency with `vendor.Counter` and
+The `substitution-fixtures:library` module produces an ordinary dependency with `vendor.Counter` and
 `vendor.Message`. The application compiles against this unchanged API. The
-separate `provider` JAR contains a whole-class donor in `example.portable` and a
+separate `substitution-fixtures:provider` module packages a whole-class donor in `example.portable` and a
 partial method donor in `example.replacements`, plus a generated provider index.
 
 `CounterMethods.add` calls the original method once, then updates the same private
@@ -18,6 +18,7 @@ From the repository root:
 gradlew :samples:substitution:run_jvm
 gradlew :samples:substitution:generate_native
 gradlew :samples:substitution:run_native
+gradlew :samples:substitution:run_web
 ```
 
 The JVM prints `3`, `5`, `42`, and `original library`. The native program prints

@@ -3,7 +3,7 @@ plugins {
 }
 
 dependencies {
-    compileOnly(project(":samples:substitution:library"))
+    compileOnly(project(":samples:substitution-fixtures:library"))
     compileOnly(project(":jNative:substitution"))
     annotationProcessor(project(":jNative:substitution-processor"))
 }

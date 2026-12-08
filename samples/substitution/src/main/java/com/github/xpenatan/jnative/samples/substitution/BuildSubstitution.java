@@ -2,6 +2,7 @@ package com.github.xpenatan.jnative.samples.substitution;
 
 import com.github.xpenatan.jnative.BuildType;
 import com.github.xpenatan.jnative.NativeBuilder;
+import com.github.xpenatan.jnative.NativePlatform;
 import java.nio.file.Path;
 
 public class BuildSubstitution {
@@ -12,7 +13,13 @@ public class BuildSubstitution {
                 .buildRoot(Path.of(System.getProperty("jnative.buildRoot")))
                 .buildType(BuildType.valueOf(System.getProperty("jnative.buildType", "DEBUG")))
                 .targetFileName("substitution");
-        if(args.length > 0 && args[0].equals("build")) builder.build();
-        else builder.generate();
+        switch(args.length == 0 ? "generate" : args[0]) {
+            case "build" -> builder.build();
+            case "web" -> {
+                var compiled = builder.platform(NativePlatform.WEB).build();
+                System.out.println("Browser entry point: " + compiled.artifact().path());
+            }
+            default -> builder.generate();
+        }
     }
 }

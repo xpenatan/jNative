@@ -4,6 +4,8 @@ plugins {
 
 dependencies {
     implementation(project(":jNative:core"))
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 val builderMainClass = "com.github.xpenatan.jnative.samples.helloworld.BuildHelloWorld"
@@ -40,4 +42,31 @@ tasks.register<JavaExec>("build_native") {
     systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
     systemProperty("jnative.buildType", nativeBuildType.get())
     args("build")
+}
+
+apply(from = project(":samples:tools").file("web.gradle.kts"))
+apply(from = project(":samples:tools").file("platforms.gradle.kts"))
+
+tasks.named<JavaExec>("build_web") {
+    mainClass.set(builderMainClass)
+}
+
+tasks.test {
+    useJUnitPlatform {
+        excludeTags("web")
+    }
+}
+
+tasks.register<Test>("verify_web") {
+    group = "verification"
+    description = "Compiles a Java threading and exception fixture to Wasm and runs it in headless Chromium."
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform {
+        includeTags("web")
+    }
+    systemProperty("jnative.webBuildRoot", layout.buildDirectory.dir("web-test").get().asFile.absolutePath)
+    systemProperty("jnative.buildType", nativeBuildType.get())
+    systemProperty("jnative.webBrowser", providers.gradleProperty("webBrowser").orElse("chrome").get())
+    outputs.upToDateWhen { false }
 }

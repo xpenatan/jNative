@@ -608,7 +608,7 @@ public final class CppEmitter implements Opcodes {
         line("        ::jnative::LocalRoot<> main_arguments(::jnative::arguments(argc, argv));");
         line("        generated::invoke_main(main_arguments.get());");
         line("    } catch (const ::jnative::Thrown& error) {");
-        line("        ::jnative::print_stack_trace(error.object());");
+        line("        ::jnative::print_stack_trace(error.object(), nullptr, \"uncaught-exception\");");
         line("        status = 1;");
         line("    } catch (const std::exception& error) {");
         line("        ::jnative::report_native_exception(error, std::cerr);");
