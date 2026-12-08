@@ -645,7 +645,8 @@ public final class NativeDiagnostics {
             var locations = cache.get(key);
             if(locations == null) {
                 Path symbols = child(bundle.directory(), matching.get("symbols").toString());
-                boolean linux = windowsHost() && system.equals("Linux");
+                boolean linux = system.equals("Linux");
+                boolean wsl = linux && windowsHost();
                 var command =
                         new ArrayList<>(
                                 List.of(
@@ -654,9 +655,15 @@ public final class NativeDiagnostics {
                                         "-C",
                                         "-i",
                                         "-e",
-                                        linux ? linuxPath(symbols) : symbols.toString(),
+                                        wsl ? linuxPath(symbols) : symbols.toString(),
                                         "0x" + Long.toUnsignedString(address, 16)));
-                if(linux) command.addAll(0, List.of("wsl", "--exec"));
+                if(linux) {
+                    // With GCC LTO, GNU addr2line 2.42 can omit the line and inline
+                    // scopes on its first lookup. Repeat the exact PC in the same process.
+                    command.add(1, "-a");
+                    command.add(command.getLast());
+                }
+                if(wsl) command.addAll(0, List.of("wsl", "--exec"));
                 String result;
                 if((system.equals("Darwin") || system.equals("iOS")) && symbolizer.equals("addr2line")) {
                     String arch = platform.endsWith("-arm64") ? "arm64" : "x86_64";
@@ -670,7 +677,9 @@ public final class NativeDiagnostics {
                 }
                 var lines = result.replace("\r", "").strip().split("\n");
                 locations = new ArrayList<>();
-                for(int i = 0; i + 1 < lines.length; i += 2) {
+                // With -a, the repeated address header starts the final lookup.
+                int start = linux ? Arrays.asList(lines).lastIndexOf(lines[0]) + 1 : 0;
+                for(int i = start; i + 1 < lines.length; i += 2) {
                     var location = new LinkedHashMap<String, Object>();
                     location.put("function", lines[i]);
                     location.put("location", lines[i + 1]);
