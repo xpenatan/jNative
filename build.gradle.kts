@@ -106,13 +106,13 @@ tasks.named("assemble") {
     dependsOn(
         ":jNative:core:assemble",
         ":jNative:cli:assemble",
-        ":samples:hello-world:assemble",
-        ":samples:native-interop:assemble",
-        ":samples:native-callbacks:assemble",
-        ":samples:reflection:assemble",
-        ":samples:diagnostics:assemble",
-        ":samples:portability:assemble",
-        ":samples:substitution:assemble"
+        ":examples:hello-world:assemble",
+        ":examples:native-interop:assemble",
+        ":examples:native-callbacks:assemble",
+        ":examples:reflection:assemble",
+        ":examples:diagnostics:assemble",
+        ":examples:portability:assemble",
+        ":examples:substitution:assemble"
     )
 }
 
@@ -125,12 +125,12 @@ tasks.named("check") {
         ":jNative:runtime:check",
         ":jNative:compiler:check",
         ":tests:conformance:check",
-        ":samples:hello-world:check",
-        ":samples:native-interop:check",
-        ":samples:native-callbacks:check",
-        ":samples:reflection:check",
-        ":samples:diagnostics:check",
-        ":samples:portability:check",
-        ":samples:substitution:check"
+        ":examples:hello-world:check",
+        ":examples:native-interop:check",
+        ":examples:native-callbacks:check",
+        ":examples:reflection:check",
+        ":examples:diagnostics:check",
+        ":examples:portability:check",
+        ":examples:substitution:check"
     )
 }

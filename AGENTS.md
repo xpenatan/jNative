@@ -61,6 +61,7 @@
 
 ## Gradle
 
+- Keep one Gradle Kotlin build script per module, named `build.gradle.kts`.
 - Declare tasks explicitly with readable, stable names.
 - Do not use `for`, `forEach`, `while`, or `repeat` loops in Gradle files.
 - Use multiline configuration blocks and one statement per line.

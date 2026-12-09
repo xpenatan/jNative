@@ -7,8 +7,8 @@ import com.github.xpenatan.jnative.BuildLog;
 import com.github.xpenatan.jnative.CrashReportMode;
 import com.github.xpenatan.jnative.NativeSymbols;
 import com.github.xpenatan.jnative.StackTraceMode;
-import com.github.xpenatan.jnative.samples.nativecallbacks.BuildNativeCallbacks;
-import com.github.xpenatan.jnative.samples.nativecallbacks.NativeCallbacks;
+import com.github.xpenatan.jnative.examples.nativecallbacks.BuildNativeCallbacks;
+import com.github.xpenatan.jnative.examples.nativecallbacks.NativeCallbacks;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -24,7 +24,7 @@ class InlineImplementationTest {
     @ParameterizedTest
     @EnumSource(BuildType.class)
     void nativeCallbacksKeepTheirCallableWrappers(BuildType buildType) throws Exception {
-        Path module = Path.of(System.getProperty("jnative.root")).resolve("samples/native-callbacks");
+        Path module = Path.of(System.getProperty("jnative.root")).resolve("examples/native-callbacks");
         Path classes = Path.of(NativeCallbacks.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         String expected = Files.readString(module.resolve("expected-output.txt")).replace("\r\n", "\n");
         var compiled = BuildNativeCallbacks.builder(module, temporary).classpath(classes).buildType(buildType)

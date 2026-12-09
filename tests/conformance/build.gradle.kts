@@ -9,8 +9,8 @@ dependencies {
     testImplementation(project(":jNative:cli"))
     testImplementation(project(":jNative:compiler"))
     testImplementation(project(":jNative:substitution"))
-    testImplementation(project(":samples:native-interop"))
-    testImplementation(project(":samples:native-callbacks"))
+    testImplementation(project(":examples:native-interop"))
+    testImplementation(project(":examples:native-callbacks"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
 }

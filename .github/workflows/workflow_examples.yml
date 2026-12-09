@@ -37,14 +37,14 @@ jobs:
           - name: iPhoneOS ARM64 compile and link
             runner: macos-15
             target: iphoneos
-            command: bash ./gradlew build_ios :samples:portability:verify_ios_host
+            command: bash ./gradlew build_ios :examples:portability:verify_ios_host
           - name: Android emulator and ARM64 build
             runner: ubuntu-24.04
             target: android
           - name: WebAssembly in Chrome
             runner: ubuntu-24.04
             target: web
-            command: bash ./gradlew :samples:diagnostics:verify_web -PwebTestBrowser=google-chrome
+            command: bash ./gradlew :examples:diagnostics:verify_web -PwebTestBrowser=google-chrome
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '3'
       ORG_GRADLE_PROJECT_mavenCentralMirror: https://maven-central.storage-download.googleapis.com/maven2/
