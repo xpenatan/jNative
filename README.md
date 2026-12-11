@@ -10,6 +10,15 @@ with GraalVM Native Image and standalone C++ using repository-owned workloads.
 The [substitution API](docs/substitutions.md) lets providers replace complete
 classes or exact methods while application bytecode keeps its original imports.
 
+## Maven snapshots
+
+jNative publishes snapshots to the [Central snapshot repository](https://central.sonatype.com/repository/maven-snapshots/)
+using the first seven characters of the Git commit hash followed by `-SNAPSHOT`.
+Use the same version for every jNative module, for example
+`com.github.xpenatan.jNative:jnative-core:<7-character-hash>-SNAPSHOT`.
+Gradle reads the commit from the checkout. When building from a source archive,
+pass `-PjNativeSnapshot=<7-character-hash>-SNAPSHOT` with the archive's commit hash.
+
 ## Run an example in the browser
 
 With the Emscripten SDK installed and `EMSDK` set, run the interop example from the repository root.

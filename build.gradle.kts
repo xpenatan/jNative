@@ -12,7 +12,14 @@ plugins {
 
 val compilerGroup = libs.versions.jNativeGroup.get()
 val compilerRelease = libs.versions.jNativeRelease.get()
-val compilerSnapshot = libs.versions.jNativeSnapshot.get()
+val checkoutSnapshot = providers.exec {
+    workingDir(rootDir)
+    commandLine("git", "rev-parse", "--verify", "HEAD")
+}.standardOutput.asText.map { "${it.trim().take(7)}-SNAPSHOT" }
+val compilerSnapshot = providers.gradleProperty("jNativeSnapshot").orElse(checkoutSnapshot).get()
+require(compilerSnapshot.matches(Regex("[0-9a-f]{7}-SNAPSHOT"))) {
+    "Expected jNativeSnapshot to contain the first seven commit hash characters followed by -SNAPSHOT."
+}
 val javaVersion = libs.versions.java.get().toInt()
 val publishedModules = listOf(
     ":jNative:api",
