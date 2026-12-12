@@ -33,6 +33,10 @@ public final class BuildMapCppComparison {
                     target_compile_options(%1$s PRIVATE -O3)
                 endif()
                 """.formatted(target));
+        if(suite.equals("lifecycle")) Files.writeString(output.resolve("CMakeLists.txt"), """
+                find_package(Threads REQUIRED)
+                target_link_libraries(lifecycle_cpp PRIVATE Threads::Threads)
+                """, StandardOpenOption.APPEND);
         if(suite.equals("runtime-cost")) Files.writeString(output.resolve("CMakeLists.txt"), """
                 add_executable(runtime_cost_atomic_cpp probe.cpp)
                 target_compile_features(runtime_cost_atomic_cpp PRIVATE cxx_std_17)

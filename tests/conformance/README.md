@@ -5,7 +5,7 @@ framework, renderer, graphics driver, sibling checkout, external application
 executable, or another project's build helper. Comparators are jNative,
 GraalVM Native Image and equivalent standalone C++.
 
-The default `all` selection runs eleven suites with **61 operations and 172 default
+The default `all` selection runs thirteen suites with **71 operations and 192 default
 size combinations**. The `general` suite covers integer arithmetic, interface dispatch,
 reference and typed-array allocation, list/map growth, cold string hashing, and
 string searches. String input preparation and output are outside measured
@@ -66,7 +66,10 @@ The case label combines suite, operation and numeric size, for example
 implementation. Use those units to compare sizes with different work counts.
 
 The default uses three processes per implementation, three warmups and five
-samples per process, CPU affinity 1, and alternating implementation order. Each
+samples per process and alternating implementation order. The tools properties
+accept hexadecimal CPU masks without a prefix. The default `affinity=1` pins
+single-threaded cases to CPU 0. The default `workerAffinity=3` allows the worker
+cases to use CPUs 0 and 1. Use the same masks across builds. Each
 suite's builds finish before its calibration and measurements. Suites execute
 sequentially, so no compilation overlaps measured work. Each sample loops over the selected
 operation many times; it is not a single operation timing.
@@ -135,7 +138,23 @@ Select independent probes with `-PcomparisonSuite=<suite>`:
 | `nested-array` | 4 | 12 | Nested versus flat array traversal |
 | `runtime-cost` | 5 | 10 | Reference stores and scalar/bulk buffer access |
 | `algorithms` | 2 | 6 | In-place prefix sums and binary searches for insertion points |
-| Total | 61 | 172 | Each operation may have several sizes |
+| `access` | 6 | 12 | Absolute byte reads and writes, float reads, integer updates and array copies |
+| `lifecycle` | 4 | 8 | Live objects, object churn, worker startup and worker handoff |
+| Total | 71 | 192 | Each operation may have several sizes |
+
+Select `-PcomparisonSuite=access` to separate the costs of direct buffer
+access and integer arithmetic from allocation. The `array-private` control
+keeps both arrays local. In `array-observed`, the target can also be read
+through a volatile field. Both cases use the same copy and checksum.
+
+With `-PcomparisonSuite=lifecycle`, `gc-live` traverses a live object array
+and `gc-churn` replaces a quarter of it per round. Both request collection
+once per round, capped at 1,024 requests per sample. C++ uses unique ownership,
+reclaims replaced objects immediately and has no tracing collector. These
+measurements include application work and cannot isolate GC pause time.
+`worker-start` times thread creation through join. `worker-handoff` starts
+the worker before timing and measures round trips through volatile fields
+or sequentially consistent C++ atomics.
 
 For a focused comparison of all six algorithm cases, use a fresh run name.
 
@@ -280,7 +299,7 @@ scores. `samples.csv` retains individual nanosecond measurements; `summary.csv`
 contains medians and ranges across process medians; `timings.csv` presents
 milliseconds for each implementation. The runner verifies fixture hashes and JVM
 checksums, uses three warmups and five samples per process, pins each measured
-process to CPU affinity 1, and alternates forward/reverse implementation order.
+process with `affinity` or `workerAffinity`, and alternates forward/reverse implementation order.
 Use `pairs=6` for six processes per implementation. Run without other builds or
 benchmarks competing for CPU time.
 

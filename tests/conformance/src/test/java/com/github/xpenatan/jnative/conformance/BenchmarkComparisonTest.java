@@ -25,9 +25,24 @@ class BenchmarkComparisonTest {
     Path temporary;
 
     @Test
+    void workerAndScalarAffinityMasksAreIndependentAndValidated() {
+        var settings = new Properties();
+        assertEquals("1", BenchmarkScores.affinity(settings, false));
+        assertEquals("3", BenchmarkScores.affinity(settings, true));
+        settings.setProperty("affinity", "4");
+        settings.setProperty("workerAffinity", "C");
+        assertEquals("4", BenchmarkScores.affinity(settings, false));
+        assertEquals("C", BenchmarkScores.affinity(settings, true));
+        for (String mask : List.of("0", "", "10000000000000000", "3 /b", "0x4")) {
+            settings.setProperty("affinity", mask);
+            assertThrows(IllegalArgumentException.class, () -> BenchmarkScores.affinity(settings, false));
+        }
+    }
+
+    @Test
     void fullSelectionContainsAllOwnedSuitesAndCases() {
         var suites = ProjectComparison.selectedSuites("all");
-        assertEquals(11, suites.size());
+        assertEquals(13, suites.size());
         assertEquals(suites.size(), suites.stream().distinct().count());
         int cases = 0;
         int operations = 0;
@@ -40,12 +55,12 @@ class BenchmarkComparisonTest {
             operations += (int)workloads.stream().map(BenchmarkScores.Case::operation).distinct().count();
             assertTrue(workloads.stream().allMatch(work -> work.suite().equals(suite)));
         }
-        assertEquals(61, operations);
-        assertEquals(172, cases);
+        assertEquals(71, operations);
+        assertEquals(192, cases);
         assertEquals(1, ProjectComparison.selectedSuites("general").size());
     }
 
-    private Path compileAlgorithms(ComparisonSuite suite) throws Exception {
+    private Path compileFixture(ComparisonSuite suite) throws Exception {
         Path source = temporary.resolve(suite.fixture() + ".java");
         try (var input = getClass().getResourceAsStream("/fixtures/" + source.getFileName())) {
             Files.copy(input, source);
@@ -59,23 +74,71 @@ class BenchmarkComparisonTest {
     @ValueSource(strings = {"prefix-sum", "lower-bound"})
     void algorithmChecksumsMatchIndependentResultsAcrossSamples(String operation) throws Exception {
         var suite = ComparisonSuite.named("algorithms");
-        checkAlgorithm(List.of(ProcessHarness.java(), "-cp", compileAlgorithms(suite).toString(), suite.fixture()), operation);
+        checkAlgorithm(List.of(ProcessHarness.java(), "-cp", compileFixture(suite).toString(), suite.fixture()), operation);
     }
 
     @Test
     void generatedAndStandaloneAlgorithmsMatchIndependentResults() throws Exception {
         var suite = ComparisonSuite.named("algorithms");
-        var app = ProcessHarness.behavioralBuilder().classpath(compileAlgorithms(suite)).mainClass(suite.fixture())
+        var app = ProcessHarness.behavioralBuilder().classpath(compileFixture(suite)).mainClass(suite.fixture())
                 .buildRoot(temporary.resolve("generated")).buildType(BuildType.RELEASE)
                 .timeout(Duration.ofMinutes(5)).build();
+        Path cpp = buildStandalone(suite);
+        for (String operation : List.of("prefix-sum", "lower-bound")) {
+            checkAlgorithm(List.of(app.executable().toString()), operation);
+            checkAlgorithm(List.of(cpp.toString()), operation);
+        }
+    }
+
+    private Path buildStandalone(ComparisonSuite suite) throws Exception {
         Path source = Path.of(System.getProperty("jnative.root"), "tests/conformance/src/test/cpp", suite.cppSource());
         String generator = System.getProperty("jnative.test.generator", "");
         if (generator.isBlank())
             generator = System.getProperty("os.name").startsWith("Windows") ? "MinGW Makefiles" : "Unix Makefiles";
-        Path cpp = BuildMapCppComparison.build(source, temporary.resolve("standalone"), generator, suite);
-        for (String operation : List.of("prefix-sum", "lower-bound")) {
-            checkAlgorithm(List.of(app.executable().toString()), operation);
-            checkAlgorithm(List.of(cpp.toString()), operation);
+        return BuildMapCppComparison.build(source, temporary.resolve("standalone"), generator, suite);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"access", "lifecycle"})
+    void runtimeWorkloadsMatchJvmAcrossSamples(String id) throws Exception {
+        var suite = ComparisonSuite.named(id);
+        Path classes = compileFixture(suite);
+        var builder = ProcessHarness.behavioralBuilder().classpath(classes).mainClass(suite.fixture())
+                .buildRoot(temporary.resolve("generated")).buildType(BuildType.RELEASE)
+                .timeout(Duration.ofMinutes(5));
+        var generated = builder.generate();
+        if (id.equals("access")) {
+            var bodies = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(), suite.fixture());
+            for (String name : List.of("getBytes", "putBytes", "getFloats")) {
+                String body = bodies.get(name);
+                assertTrue(body.contains("buffer_detail::indexed_data<"), body);
+                assertTrue(body.contains("loop_safepoints.poll()"), body);
+            }
+            assertTrue(bodies.get("copyObserved").contains("::jnative::new_array("));
+            assertFalse(bodies.get("copyPrivate").contains("::jnative::new_array("));
+        }
+        Path nativeApp = builder.compile(generated).executable();
+        Path cpp = buildStandalone(suite);
+        var selection = new Properties();
+        selection.setProperty("cases", id + ":.*");
+        var operations = BenchmarkScores.cases(selection).stream().map(BenchmarkScores.Case::operation).distinct().toList();
+        int size = 65, rounds = 7;
+        for (String operation : operations) {
+            var command = new ArrayList<>(List.of(ProcessHarness.java(), "-cp", classes.toString(), suite.fixture()));
+            var arguments = List.of(operation, Integer.toString(size), Integer.toString(rounds), "2");
+            command.addAll(arguments);
+            var reference = ProcessHarness.run(temporary, command, Duration.ofSeconds(30));
+            assertEquals(0, reference.exitCode(), reference.text());
+            var expected = BenchmarkScores.parseChecksums(reference.text(), operation, size, rounds, 2);
+            assertEquals(expected.getFirst(), expected.getLast(), operation);
+            for (Path program : List.of(nativeApp, cpp)) {
+                var nativeCommand = new ArrayList<>(List.of(program.toString()));
+                nativeCommand.addAll(arguments);
+                var result = ProcessHarness.run(temporary, nativeCommand, Duration.ofSeconds(30));
+                assertEquals(0, result.exitCode(), result.text());
+                for (var checksum : BenchmarkScores.parseChecksums(result.text(), operation, size, rounds, 2))
+                    assertEquals(expected.getFirst(), checksum, operation + " " + program);
+            }
         }
     }
 
@@ -100,8 +163,8 @@ class BenchmarkComparisonTest {
                 expected += (key + 1) / 2;
             }
         }
-        for (var sample : BenchmarkScores.parseOutput(result.text(), operation, size, rounds, 2))
-            assertEquals(Long.toString(expected), sample.checksum(), command.toString());
+        for (var checksum : BenchmarkScores.parseChecksums(result.text(), operation, size, rounds, 2))
+            assertEquals(Long.toString(expected), checksum, command.toString());
     }
 
     @Test

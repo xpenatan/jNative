@@ -14,6 +14,15 @@ class BenchmarkCalibrationTest {
             true, 100_000_000, 2_000_000_000, 64L * 1024 * 1024, 6);
 
     @Test
+    void collectionRequestsAndWorkerMessagesHaveSeparateLimits() {
+        assertEquals(1024, policy.limit("lifecycle", "gc-live", 64).rounds());
+        assertEquals(1024, policy.limit("lifecycle", "gc-churn", 1024).rounds());
+        var limit = policy.limit("lifecycle", "worker-handoff", 1024);
+        assertTrue(1024L * limit.rounds() < Integer.MAX_VALUE);
+        assertEquals(BenchmarkCalibration.MAXIMUM_ROUNDS, policy.limit("lifecycle", "worker-start", 64).rounds());
+    }
+
+    @Test
     void fastestImplementationDeterminesSharedWorkAndGrowthIsBounded() {
         var decision = policy.next(100, 1_000, 4_000,
                 policy.limit("general", "search-prefix", 16));
@@ -86,6 +95,14 @@ class BenchmarkCalibrationTest {
         assertThrows(IOException.class, () -> BenchmarkScores.parseOutput(valid, "arithmetic", 16, 1000, 1));
         assertThrows(IOException.class, () -> BenchmarkScores.parseOutput(valid, "arithmetic", 256, 1000, 3));
         assertThrows(IOException.class, () -> BenchmarkScores.parseOutput(valid + valid, "arithmetic", 256, 1000, 1));
+    }
+
+    @Test
+    void onlyCorrectnessChecksCanUseSamplesShorterThanAClockTick() throws IOException {
+        assertEquals("42", BenchmarkScores.parseChecksums("BENCH,arithmetic,256,1000,0,42\n",
+                "arithmetic", 256, 1000, 1).getFirst());
+        assertThrows(IOException.class, () -> BenchmarkScores.parseChecksums("BENCH,arithmetic,256,1000,-1,42\n",
+                "arithmetic", 256, 1000, 1));
     }
 
     @Test

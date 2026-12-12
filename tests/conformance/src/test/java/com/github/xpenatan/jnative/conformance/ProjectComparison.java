@@ -87,6 +87,8 @@ public final class ProjectComparison {
         config.setProperty("general.cppCases", ".*");
         config.setProperty("cases", suite + ":(?:" + args[5] + ")");
         config.setProperty("pairs", Integer.toString(processes));
+        config.setProperty("affinity", BenchmarkScores.affinity(tools, false));
+        config.setProperty("workerAffinity", BenchmarkScores.affinity(tools, true));
         config.setProperty("profileGc", "false");
         config.setProperty("runName", "measurements");
         config.putAll(calibrationOptions);

@@ -38,6 +38,9 @@ public final class BenchmarkScores {
     private static final List<String> RUNTIME_COST = List.of("store-rows", "store-objects", "store-cells", "buffer-bulk", "buffer-scalar");
     private static final List<String> TRANSFER = List.of("array-copy", "buffer-copy", "buffer-swap");
     private static final List<String> ALGORITHMS = List.of("prefix-sum", "lower-bound");
+    private static final List<String> ACCESS = List.of("byte-put", "byte-get", "float-get", "int-update",
+            "array-private", "array-observed");
+    private static final List<String> LIFECYCLE = List.of("gc-live", "gc-churn", "worker-start", "worker-handoff");
     private static final List<String> NUMERIC = List.of("fields", "lookup", "pack", "pipeline", "repeat-local", "repeat-field");
     private static final List<String> LOOKUP = List.of("hash", "get-same", "get-equal", "get-miss", "put-replace", "scan");
     private static final List<String> MAP_PROBE = List.of("hash-erased", "hash-typed", "hash-object", "hash-identity",
@@ -121,7 +124,8 @@ public final class BenchmarkScores {
                 + "\nMaximumPilotSampleMillis=" + calibration.maximumNanos() / 1_000_000
                 + "\nRoundScaledSetupBudgetMiB=" + calibration.setupBytes() / (1024 * 1024)
                 + "\nCaseFilter=" + config.getProperty("cases", "general:.*")
-                + "\nAffinity=1\nGC=default\nOrder=forward/reverse alternating\n"
+                + "\nAffinity=" + affinity(config, false) + "\nWorkerAffinity=" + affinity(config, true)
+                + "\nGC=default\nOrder=forward/reverse alternating\n"
                 + "Timing=median of process medians, nanoseconds; lower is faster\n");
         System.out.println("Benchmark results: " + output);
         System.out.print(Files.readString(output.resolve("timings.csv")));
@@ -175,6 +179,13 @@ public final class BenchmarkScores {
         for (String operation : ALGORITHMS)
             for (int size : List.of(16, 256, 4096))
                 cases.add(new Case("algorithms", operation, size, 2_000_000 / size));
+        for (String operation : ACCESS)
+            for (int size : List.of(256, 4096))
+                cases.add(new Case("access", operation, size, 8_388_608 / size));
+        for (String operation : LIFECYCLE)
+            for (int size : List.of(64, 1024))
+                cases.add(new Case("lifecycle", operation, size,
+                        operation.equals("worker-handoff") ? 65536 / size : 128));
         for (String operation : TRANSFER)
             for (int size : List.of(20, 4096, 163820))
                 cases.add(new Case("transfer", operation, size, Math.max(1, 16777216 / size)));
@@ -303,6 +314,8 @@ public final class BenchmarkScores {
         verifySmallInputs(selected, "numeric", NUMERIC);
         verifySmallInputs(selected, "transfer", TRANSFER);
         verifySmallInputs(selected, "algorithms", ALGORITHMS);
+        verifySmallInputs(selected, "access", ACCESS);
+        verifySmallInputs(selected, "lifecycle", LIFECYCLE);
         for (String operation : ALLOCATION) {
             if (selected.stream().noneMatch(work -> work.suite().equals("allocation") && work.operation().equals(operation))) continue;
             for (int rounds : List.of(10, 73)) {
@@ -393,6 +406,20 @@ public final class BenchmarkScores {
     }
 
     static List<Reading> parseOutput(String text, String operation, int size, int rounds, int expectedCount) throws IOException {
+        var readings = parseSamples(text, operation, size, rounds, expectedCount);
+        for (var reading : readings)
+            if (reading.nanos() == 0) throw new IOException("Nonpositive timing for " + operation);
+        return readings;
+    }
+
+    // A correctness-only run may finish within one tick of a coarse host clock.
+    // Return just the checksums so it can never supply a benchmark measurement.
+    static List<String> parseChecksums(String text, String operation, int size, int rounds, int count) throws IOException {
+        return parseSamples(text, operation, size, rounds, count).stream().map(Reading::checksum).toList();
+    }
+
+    private static List<Reading> parseSamples(String text, String operation, int size, int rounds, int expectedCount)
+            throws IOException {
         var readings = new ArrayList<Reading>();
         try {
             for(String line : text.lines().toList()) {
@@ -401,7 +428,7 @@ public final class BenchmarkScores {
                         || Integer.parseInt(fields[2]) != size || Integer.parseInt(fields[3]) != rounds)
                     throw new IOException("Invalid benchmark output: " + line);
                 long nanos = Long.parseLong(fields[4]);
-                if(nanos <= 0) throw new IOException("Nonpositive timing");
+                if(nanos < 0) throw new IOException("Negative timing for " + operation);
                 readings.add(new Reading(nanos, fields[5]));
             }
         } catch(NumberFormatException failure) {
@@ -486,6 +513,13 @@ public final class BenchmarkScores {
         return execute(executable, arguments, label, false);
     }
 
+    static String affinity(Properties properties, boolean worker) {
+        String mask = worker ? properties.getProperty("workerAffinity", "3") : properties.getProperty("affinity", "1");
+        if (!mask.matches("[0-9a-fA-F]{1,16}") || Long.parseUnsignedLong(mask, 16) == 0)
+            throw new IllegalArgumentException("Expected a nonzero hexadecimal CPU affinity mask");
+        return mask;
+    }
+
     private Result execute(Path executable, List<String> arguments, String label, boolean profile) throws Exception {
         if (!System.getProperty("os.name").startsWith("Windows"))
             throw new IllegalStateException("This runner currently uses Windows processor affinity.");
@@ -493,7 +527,8 @@ public final class BenchmarkScores {
         if (path.matches(".*[&|<>^%\"!\r\n].*")) throw new IllegalArgumentException("Unsupported executable path");
         for (String arg : arguments)
             if (!arg.matches("[a-zA-Z0-9_-]+")) throw new IllegalArgumentException("Invalid benchmark argument");
-        String launch = "start \"\" /b /wait /affinity 1 \"" + path + "\" " + String.join(" ", arguments);
+        String mask = affinity(config, arguments.getFirst().startsWith("worker-"));
+        String launch = "start \"\" /b /wait /affinity " + mask + " \"" + path + "\" " + String.join(" ", arguments);
         return process(List.of("cmd.exe", "/d", "/s", "/c", launch), label, profile);
     }
 

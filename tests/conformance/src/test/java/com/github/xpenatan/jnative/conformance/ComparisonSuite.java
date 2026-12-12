@@ -15,7 +15,9 @@ record ComparisonSuite(String id, String fixture, String referenceKey, String cp
             new ComparisonSuite("runtime-cost", "RuntimeCostIsolation", "reference.runtimeCostClasses", "runtime_cost_isolation.cpp"),
             new ComparisonSuite("numeric", "NumericPipelineIsolation", "reference.numericClasses", "numeric_pipeline_isolation.cpp"),
             new ComparisonSuite("transfer", "TransferIsolation", "reference.transferClasses", "transfer_isolation.cpp"),
-            new ComparisonSuite("algorithms", "AlgorithmIsolation", "reference.algorithmClasses", "algorithm_isolation.cpp"));
+            new ComparisonSuite("algorithms", "AlgorithmIsolation", "reference.algorithmClasses", "algorithm_isolation.cpp"),
+            new ComparisonSuite("access", "AccessIsolation", "reference.accessClasses", "access_isolation.cpp"),
+            new ComparisonSuite("lifecycle", "LifecycleIsolation", "reference.lifecycleClasses", "lifecycle_isolation.cpp"));
 
     static List<String> ids() {
         return SUITES.stream().map(ComparisonSuite::id).toList();

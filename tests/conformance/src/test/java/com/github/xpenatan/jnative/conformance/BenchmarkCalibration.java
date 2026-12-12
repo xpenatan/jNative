@@ -35,6 +35,12 @@ record BenchmarkCalibration(boolean enabled, long targetNanos, long maximumNanos
 
     Limit limit(String suite, String operation, int size) {
         if(size < 1) throw new IllegalArgumentException("Calibration size must be positive");
+        // The JVM oracle executes three warm-ups and a check at every pilot size.
+        // A C++ traversal has no collector, so its time cannot bound explicit GC requests.
+        if(suite.equals("lifecycle") && operation.startsWith("gc-"))
+            return new Limit(1024, "collection-request-limit");
+        if(suite.equals("lifecycle") && operation.equals("worker-handoff"))
+            return new Limit(Math.min(MAXIMUM_ROUNDS, (Integer.MAX_VALUE - 1) / size), "sequence-limit");
         if(suite.equals("general") && operation.equals("hash-cold")) {
             // Round-scaled setup retains distinct strings and their storage. This
             // conservative estimate includes references, headers and UTF-16 data;
