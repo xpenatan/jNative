@@ -9,6 +9,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  ORG_GRADLE_PROJECT_mavenCentralMirror: https://maven-central.storage-download.googleapis.com/maven2/
+
 jobs:
   examples:
     name: ${{ matrix.name }}
@@ -21,15 +24,15 @@ jobs:
           - name: Windows x64
             runner: windows-2022
             target: windows
-            command: .\gradlew.bat verify_host checkLibrary :tests:conformance:platformTest --parallel
+            command: .\gradlew.bat verify_host --parallel
           - name: Linux x64
             runner: ubuntu-24.04
             target: linux
-            command: bash ./gradlew verify_host checkLibrary :tests:conformance:platformTest --parallel
+            command: bash ./gradlew verify_host --parallel
           - name: macOS
             runner: macos-15
             target: macos
-            command: bash ./gradlew verify_macos checkLibrary :tests:conformance:platformTest --parallel
+            command: bash ./gradlew verify_macos --parallel
           - name: iOS Simulator
             runner: macos-15
             target: simulator
@@ -47,7 +50,6 @@ jobs:
             command: bash ./gradlew :examples:diagnostics:verify_web -PwebTestBrowser=google-chrome
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '3'
-      ORG_GRADLE_PROJECT_mavenCentralMirror: https://maven-central.storage-download.googleapis.com/maven2/
     steps:
       - uses: actions/checkout@v6
         with:
@@ -73,7 +75,7 @@ jobs:
           udid=$(xcrun simctl list devices available --json | jq -er 'first(.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone")) | .udid)')
           xcrun simctl bootstatus "$udid" -b
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
-      - name: Validate examples and applicable host tests
+      - name: Validate examples
         if: matrix.target != 'android'
         run: ${{ matrix.command }} -PnativeBuildType=RELEASE --max-workers=2 --stacktrace
       - name: Enable Android emulator acceleration and select the NDK
@@ -92,3 +94,39 @@ jobs:
           target: google_apis
           ndk: 29.0.14206865
           script: bash ./gradlew verify_android build_android -PnativeBuildType=RELEASE --max-workers=2 --stacktrace
+
+  contracts:
+    name: ${{ matrix.name }} library and runtime tests
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            runner: windows-2022
+            gradle: .\gradlew.bat
+          - name: Linux
+            runner: ubuntu-24.04
+            gradle: bash ./gradlew
+          - name: macOS
+            runner: macos-15
+            gradle: bash ./gradlew
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+      - name: Select MinGW and its symbol tools
+        if: runner.os == 'Windows'
+        run: |
+          $bin = Split-Path (Get-Command mingw32-make.exe -ErrorAction Stop).Source
+          $bin >> $env:GITHUB_PATH
+      - name: Check library modules and compare generated programs with the JVM
+        run: ${{ matrix.gradle }} checkLibrary :tests:conformance:platformTest --max-workers=2 --continue --stacktrace
