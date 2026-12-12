@@ -1,4 +1,5 @@
 #include "jn_runtime.hpp"
+#include "jn_abi.hpp"
 #include <iostream>
 #include <string>
 #include <thread>
@@ -85,6 +86,28 @@ void failures(Heap& heap) {
     { Heap other;
       try { other.collect(); } catch (const std::logic_error&) { rejected = true; } }
     require(rejected, "Collection accepted a heap without the calling mutator");
+    rejected = false;
+    try { Heap::instance().enter_native(ThreadState::in_native); }
+    catch (const std::logic_error&) { rejected = true; }
+    require(rejected, "Native transition accepted an unrelated heap");
+    {
+        NativeRegion waiting(ThreadState::blocked_managed);
+        rejected = false;
+        try { Heap::instance().leave_native(); }
+        catch (const std::logic_error&) { rejected = true; }
+        require(rejected, "Managed reentry accepted an unrelated heap");
+        {
+            ManagedEntry callback;
+            require(&managed_heap() == &heap, "Callback reentered the wrong heap");
+            heap.collect();
+        }
+        require(current_thread()->state == ThreadState::blocked_managed, "Callback lost the blocked state");
+        {
+            ManagedAccess access;
+            require(&managed_heap() == &heap, "Storage access reentered the wrong heap");
+        }
+        require(current_thread()->state == ThreadState::blocked_managed, "Storage access lost the blocked state");
+    }
     rejected = false;
     { NativeRegion native;
       try { allocate<Cell>(); } catch (const std::logic_error&) { rejected = true; } }
@@ -404,7 +427,11 @@ int main(int argc, char** argv) {
         else if (contract == "byte-pressure") byte_pressure(heap);
         else if (contract == "byte-detach") byte_detach(heap);
         else if (contract == "byte-survivors") byte_survivors(heap);
-        else if (contract == "cache-budget") cache_budget(heap);
+        else if (contract == "cache-budget") {
+            // Exercise both orderings of a mutator entering native code and
+            // the other requesting collection under allocation pressure.
+            for (int pass = 0; pass < 32; ++pass) cache_budget(heap);
+        }
         else if (contract == "arena-ownership") arena_ownership(heap);
         else throw std::invalid_argument("Unknown isolated contract");
         heap.collect();

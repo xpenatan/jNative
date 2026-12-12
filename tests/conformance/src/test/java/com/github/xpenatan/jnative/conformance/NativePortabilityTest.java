@@ -58,6 +58,32 @@ class NativePortabilityTest {
     }
 
     @Test
+    void portableDecimalFormattingMatchesTheJvm() throws Exception {
+        Path source = temporary.resolve("PortableNumbers.java");
+        Files.writeString(source, """
+                public class PortableNumbers {
+                    public static void main(String[] args) {
+                        System.out.println(Double.longBitsToDouble(1L));
+                        System.out.println(-Double.longBitsToDouble(2L));
+                        System.out.println(-Float.intBitsToFloat(1));
+                        System.out.println(Float.intBitsToFloat(3));
+                        System.out.println(Double.MAX_VALUE);
+                        System.out.println(Float.MAX_VALUE);
+                    }
+                }
+                """);
+        Path classes = temporary.resolve("classes");
+        ProcessHarness.javac(source, classes, 17);
+        var expected = ProcessHarness.run(temporary,
+                List.of(ProcessHarness.java(), "-cp", classes.toString(), "PortableNumbers"), Duration.ofSeconds(30));
+        assertEquals(0, expected.exitCode(), expected.text());
+        var compiled = ProcessHarness.behavioralBuilder().classpath(classes).mainClass("PortableNumbers")
+                .buildRoot(temporary.resolve("portable-numbers")).buildType(BuildType.RELEASE)
+                .cmakeDefine("JNATIVE_FEATURES", "PORTABLE").timeout(Duration.ofMinutes(5)).build();
+        assertEquals(expected, run(compiled.executable()));
+    }
+
+    @Test
     void releaseCanDisableInterproceduralOptimization() throws Exception {
         var result =
                 program("without-ipo")

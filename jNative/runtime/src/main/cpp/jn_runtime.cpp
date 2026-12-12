@@ -341,7 +341,7 @@ std::size_t Heap::managed_bytes() const {
 }
 void Heap::enter_native(ThreadState state) {
     auto thread = current_thread();
-    if (!thread || thread->state != ThreadState::running_managed)
+    if (!thread || thread->heap != this || thread->state != ThreadState::running_managed)
         throw std::logic_error("Native transition outside managed execution");
     // Publish the complete root chain before the collector can observe this
     // thread as stopped. Pair the SC state/request operations with leave_native
@@ -355,7 +355,7 @@ void Heap::enter_native(ThreadState state) {
 }
 void Heap::leave_native() {
     auto thread = current_thread();
-    if (!thread) throw std::logic_error("Native reentry needs an attached thread");
+    if (!thread || thread->heap != this) throw std::logic_error("Native reentry needs a thread attached to this heap");
     thread->state.store(ThreadState::running_managed, std::memory_order_seq_cst);
     // Do not read or mutate managed storage until this handshake completes. A
     // collector that already observed in_native may still be tracing our roots.
@@ -484,14 +484,15 @@ ThreadAttachment::ThreadAttachment() {
 ThreadAttachment::~ThreadAttachment() {
     if (context_) { Heap::instance().detach(context_.get()); diagnostics_detach_thread(); }
 }
-NativeRegion::NativeRegion(ThreadState state) {
+NativeRegion::NativeRegion(ThreadState state) : heap_(managed_heap()) {
     platform::save_floating(previous_);
-    Heap::instance().enter_native(state);
-    entered_ = true;
+    // The requesting collector waits on this thread's heap, which can be
+    // different from the default heap used by the process launcher.
+    heap_.enter_native(state);
 }
 NativeRegion::~NativeRegion() {
     platform::restore_floating(previous_);
-    if (entered_) Heap::instance().leave_native();
+    heap_.leave_native();
 }
 FloatingEnvironment::FloatingEnvironment() {
     platform::save_floating(previous_);
@@ -1115,7 +1116,11 @@ template<class T> std::string decimal_text(T value, bool scientific, bool two_di
         input.clear();
         T round_trip = 0;
         input >> round_trip;
-        if (two_digits || (!input.fail() && round_trip == value)) break;
+        // libc++ can set failbit for ERANGE even when the correctly rounded
+        // subnormal was returned. Overflow can saturate to max(), so retain
+        // the stream check for normal numbers.
+        if (two_digits || (round_trip == value
+                && (!input.fail() || std::fpclassify(value) == FP_SUBNORMAL))) break;
     }
     if (scientific) return text;
     const std::size_t exponent_at = text.find('e');

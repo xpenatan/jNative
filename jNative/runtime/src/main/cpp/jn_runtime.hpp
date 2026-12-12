@@ -361,7 +361,7 @@ public:
 // During this region no managed object may be accessed directly. Callbacks attach
 // or reenter managed execution before accessing the heap.
 class NativeRegion {
-    bool entered_ = false;
+    Heap& heap_;
     platform::FloatingState previous_;
 public:
     explicit NativeRegion(ThreadState state = ThreadState::in_native);

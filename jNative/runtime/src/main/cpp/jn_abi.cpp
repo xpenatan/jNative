@@ -104,18 +104,20 @@ ApiScope::~ApiScope() {
     g.changed.notify_all();
 }
 ManagedEntry::ManagedEntry() {
-    previous_ = current_thread()->state;
-    if (previous_ != ThreadState::running_managed) Heap::instance().leave_native();
+    auto thread = current_thread();
+    previous_ = thread->state;
+    if (previous_ != ThreadState::running_managed) thread->heap->leave_native();
 }
 ManagedEntry::~ManagedEntry() {
-    if (previous_ != ThreadState::running_managed) Heap::instance().enter_native(previous_);
+    if (previous_ != ThreadState::running_managed) current_thread()->heap->enter_native(previous_);
 }
 ManagedAccess::ManagedAccess() {
-    previous_ = current_thread()->state;
-    if (previous_ != ThreadState::running_managed) Heap::instance().leave_native();
+    auto thread = current_thread();
+    previous_ = thread->state;
+    if (previous_ != ThreadState::running_managed) thread->heap->leave_native();
 }
 ManagedAccess::~ManagedAccess() {
-    if (previous_ != ThreadState::running_managed) Heap::instance().enter_native(previous_);
+    if (previous_ != ThreadState::running_managed) current_thread()->heap->enter_native(previous_);
 }
 jn_status capture_abi_error() noexcept {
     jn_clear_error();

@@ -705,6 +705,8 @@ void platform_contracts() {
     require(jnative::to_text(1.25) == u"1.25", "Decimal formatting mismatch");
     require(jnative::to_text(-0.0) == u"-0.0", "Negative zero formatting mismatch");
     require(jnative::to_text(std::numeric_limits<double>::denorm_min()) == u"4.9E-324", "Subnormal formatting mismatch");
+    require(jnative::to_text(-std::numeric_limits<float>::denorm_min()) == u"-1.4E-45", "Negative float subnormal mismatch");
+    require(jnative::to_text(std::numeric_limits<double>::max()) == u"1.7976931348623157E308", "Double maximum mismatch");
 }
 void root_addresses() {
     using namespace jnative;
