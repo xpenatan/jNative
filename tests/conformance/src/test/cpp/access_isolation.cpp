@@ -31,12 +31,22 @@ void sample(const std::string& op, int size, int rounds, bool report) {
             for (auto value : source) checksum += value;
         }
         duration = Clock::now() - start;
-    } else if (op == "float-get") {
+    } else if (op == "float-get" || op == "float-array-cast") {
         std::vector<float> source(size);
         const auto start = Clock::now();
         for (int r = 0; r < rounds; ++r) {
             source[r % size] = static_cast<float>(r & 255);
             for (auto value : source) checksum += static_cast<int>(value);
+        }
+        duration = Clock::now() - start;
+    } else if (op == "float-sum") {
+        std::vector<float> source(size);
+        const auto start = Clock::now();
+        for (int r = 0; r < rounds; ++r) {
+            source[r % size] = static_cast<float>(r & 255);
+            float sum = 0;
+            for (auto value : source) sum += value;
+            checksum += static_cast<int>(sum);
         }
         duration = Clock::now() - start;
     } else if (op == "int-update") {
@@ -75,6 +85,7 @@ int main(int argc, char** argv) {
     const std::string op = argv[1];
     const int size = std::stoi(argv[2]), rounds = std::stoi(argv[3]), samples = std::stoi(argv[4]);
     if (op != "byte-put" && op != "byte-get" && op != "float-get" && op != "int-update"
+            && op != "float-sum" && op != "float-array-cast"
             && op != "array-private" && op != "array-observed") return 2;
     if (size < 1 || size > 65536 || rounds < 1 || samples < 1) return 2;
     for (int i = 0; i < 3; ++i) sample(op, size, rounds, false);

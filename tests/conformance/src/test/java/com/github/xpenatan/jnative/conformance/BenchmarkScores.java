@@ -38,7 +38,8 @@ public final class BenchmarkScores {
     private static final List<String> RUNTIME_COST = List.of("store-rows", "store-objects", "store-cells", "buffer-bulk", "buffer-scalar");
     private static final List<String> TRANSFER = List.of("array-copy", "buffer-copy", "buffer-swap");
     private static final List<String> ALGORITHMS = List.of("prefix-sum", "lower-bound");
-    private static final List<String> ACCESS = List.of("byte-put", "byte-get", "float-get", "int-update",
+    private static final List<String> ACCESS = List.of("byte-put", "byte-get", "float-get", "float-sum",
+            "float-array-cast", "int-update",
             "array-private", "array-observed");
     private static final List<String> LIFECYCLE = List.of("gc-live", "gc-churn", "worker-start", "worker-handoff");
     private static final List<String> NUMERIC = List.of("fields", "lookup", "pack", "pipeline", "repeat-local", "repeat-field");

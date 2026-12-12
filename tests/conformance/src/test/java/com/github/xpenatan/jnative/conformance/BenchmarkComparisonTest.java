@@ -55,8 +55,8 @@ class BenchmarkComparisonTest {
             operations += (int)workloads.stream().map(BenchmarkScores.Case::operation).distinct().count();
             assertTrue(workloads.stream().allMatch(work -> work.suite().equals(suite)));
         }
-        assertEquals(71, operations);
-        assertEquals(192, cases);
+        assertEquals(73, operations);
+        assertEquals(196, cases);
         assertEquals(1, ProjectComparison.selectedSuites("general").size());
     }
 
@@ -109,11 +109,14 @@ class BenchmarkComparisonTest {
         var generated = builder.generate();
         if (id.equals("access")) {
             var bodies = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(), suite.fixture());
-            for (String name : List.of("getBytes", "putBytes", "getFloats")) {
+            for (String name : List.of("getBytes", "putBytes", "getFloats", "sumFloats")) {
                 String body = bodies.get(name);
                 assertTrue(body.contains("buffer_detail::indexed_data<"), body);
                 assertTrue(body.contains("loop_safepoints.poll()"), body);
             }
+            for (String name : List.of("getFloats", "castArray"))
+                assertTrue(bodies.get(name).contains("sum_float_as_int("), bodies.get(name));
+            assertFalse(bodies.get("sumFloats").contains("sum_float_as_int("), bodies.get("sumFloats"));
             assertTrue(bodies.get("copyObserved").contains("::jnative::new_array("));
             assertFalse(bodies.get("copyPrivate").contains("::jnative::new_array("));
         }
@@ -123,6 +126,7 @@ class BenchmarkComparisonTest {
         selection.setProperty("cases", id + ":.*");
         var operations = BenchmarkScores.cases(selection).stream().map(BenchmarkScores.Case::operation).distinct().toList();
         int size = 65, rounds = 7;
+        String floatChecksum = null;
         for (String operation : operations) {
             // Check thread teardown across repeated joins and fresh processes.
             boolean handoff = operation.equals("worker-handoff");
@@ -134,6 +138,10 @@ class BenchmarkComparisonTest {
             assertEquals(0, reference.exitCode(), reference.text());
             var expected = BenchmarkScores.parseChecksums(reference.text(), operation, size, rounds, samples);
             assertEquals(1, expected.stream().distinct().count(), operation);
+            if (operation.startsWith("float-")) {
+                if (floatChecksum == null) floatChecksum = expected.getFirst();
+                assertEquals(floatChecksum, expected.getFirst(), operation);
+            }
             for (Path program : List.of(nativeApp, cpp)) {
                 var nativeCommand = new ArrayList<>(List.of(program.toString()));
                 nativeCommand.addAll(arguments);

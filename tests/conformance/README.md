@@ -5,7 +5,7 @@ framework, renderer, graphics driver, sibling checkout, external application
 executable, or another project's build helper. Comparators are jNative,
 GraalVM Native Image and equivalent standalone C++.
 
-The default `all` selection runs thirteen suites with **71 operations and 192 default
+The default `all` selection runs thirteen suites with **73 operations and 196 default
 size combinations**. The `general` suite covers integer arithmetic, interface dispatch,
 reference and typed-array allocation, list/map growth, cold string hashing, and
 string searches. String input preparation and output are outside measured
@@ -138,14 +138,23 @@ Select independent probes with `-PcomparisonSuite=<suite>`:
 | `nested-array` | 4 | 12 | Nested versus flat array traversal |
 | `runtime-cost` | 5 | 10 | Reference stores and scalar/bulk buffer access |
 | `algorithms` | 2 | 6 | In-place prefix sums and binary searches for insertion points |
-| `access` | 6 | 12 | Absolute byte reads and writes, float reads, integer updates and array copies |
+| `access` | 8 | 16 | Absolute byte reads and writes, float reads and conversions, integer updates and array copies |
 | `lifecycle` | 4 | 8 | Live objects, object churn, worker startup and worker handoff |
-| Total | 71 | 192 | Each operation may have several sizes |
+| Total | 73 | 196 | Each operation may have several sizes |
 
 Select `-PcomparisonSuite=access` to separate the costs of direct buffer
 access and integer arithmetic from allocation. The `array-private` control
 keeps both arrays local. In `array-observed`, the target can also be read
 through a volatile field. Both cases use the same copy and checksum.
+
+Use `-PcomparisonSuite=access -PcomparisonCases=float-.*:4096` to investigate
+float reads. `float-get` reads from a direct native-order FloatBuffer and
+converts each value to a Java int before accumulating into a long.
+`float-array-cast` performs the same conversions on a confined float array.
+`float-sum` adds the buffer values in float order and converts once per round.
+All three use exactly representable integer inputs and agree at equal round
+counts. Compare implementations within each row. Calibration can select
+different round counts across operations.
 
 With `-PcomparisonSuite=lifecycle`, `gc-live` traverses a live object array
 and `gc-churn` replaces a quarter of it per round. Both request collection

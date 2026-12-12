@@ -10,6 +10,8 @@ public class AccessIsolation {
         if (operation.equals("byte-put")) putBytes(size, rounds, report);
         else if (operation.equals("byte-get")) getBytes(size, rounds, report);
         else if (operation.equals("float-get")) getFloats(size, rounds, report);
+        else if (operation.equals("float-sum")) sumFloats(size, rounds, report);
+        else if (operation.equals("float-array-cast")) castArray(size, rounds, report);
         else if (operation.equals("int-update")) updateInts(size, rounds, report);
         else if (operation.equals("array-private")) copyPrivate(size, rounds, report);
         else if (operation.equals("array-observed")) copyObserved(size, rounds, report);
@@ -55,6 +57,34 @@ public class AccessIsolation {
         }
         long elapsed = System.nanoTime() - start;
         emit("float-get", size, rounds, elapsed, checksum, report);
+    }
+
+    // All input values are integers in [0, 255]. Even the largest per-round
+    // sum fits exactly in a float, so all three float probes agree.
+    static void sumFloats(int size, int rounds, boolean report) {
+        long checksum = 0;
+        FloatBuffer source = ByteBuffer.allocateDirect(size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        long start = System.nanoTime();
+        for (int r = 0; r < rounds; ++r) {
+            source.put(r % size, r & 255);
+            float sum = 0;
+            for (int i = 0; i < size; ++i) sum += source.get(i);
+            checksum += (int) sum;
+        }
+        long elapsed = System.nanoTime() - start;
+        emit("float-sum", size, rounds, elapsed, checksum, report);
+    }
+
+    static void castArray(int size, int rounds, boolean report) {
+        long checksum = 0;
+        float[] source = new float[size];
+        long start = System.nanoTime();
+        for (int r = 0; r < rounds; ++r) {
+            source[r % size] = r & 255;
+            for (int i = 0; i < source.length; ++i) checksum += (int) source[i];
+        }
+        long elapsed = System.nanoTime() - start;
+        emit("float-array-cast", size, rounds, elapsed, checksum, report);
     }
 
     static void updateInts(int size, int rounds, boolean report) {
