@@ -11,7 +11,7 @@ if(NOT TARGET ZLIB::ZLIB AND NOT TARGET ZLIB::ZLIBSTATIC)
     set(ZLIB_BUILD_STATIC ON CACHE BOOL "" FORCE)
     set(ZLIB_INSTALL OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(jnative_zlib
-        URL https://zlib.net/zlib-1.3.2.tar.gz
+        URL https://zlib.net/fossils/zlib-1.3.2.tar.gz
         URL_HASH SHA256=bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16)
     FetchContent_MakeAvailable(jnative_zlib)
 endif()
