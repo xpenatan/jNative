@@ -22,6 +22,14 @@ class IndexedBufferLoopsTest {
             assertTrue(body.contains("platform_"), body);
         }
         assertFalse(bodies.get("changing").contains("indexed_data<"));
+        for (String name : List.of("sumInts", "sumWrapped")) {
+            String body = bodies.get(name);
+            assertTrue(body.contains("::jnative::sum_float_as_int("), body);
+            assertTrue(body.contains("loop_safepoints.poll()"), body);
+            assertTrue(body.contains("platform_FloatBuffer_get_"), body);
+        }
+        for (String name : List.of("sumLongs", "withSideEffect"))
+            assertFalse(bodies.get(name).contains("sum_float_as_int("), bodies.get(name));
     }
 
     @Test

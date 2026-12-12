@@ -893,6 +893,49 @@ template<> inline std::int64_t float_to_integer<std::int64_t, double>(double val
 }
 #endif
 
+// Sum (int)float values over one checked chunk. The accumulator is integral,
+// so grouping additions preserves Java wraparound. A float view need not be
+// aligned, and reading it via a float* would violate the byte storage's type.
+template<class Sum, class Storage>
+inline Sum sum_float_as_int(Sum initial, const Storage* input, std::int32_t count) {
+    static_assert(std::is_same<Storage, float>::value || std::is_same<Storage, std::uint8_t>::value,
+                  "Expected a confined float array or native-order byte storage");
+    constexpr std::size_t stride = sizeof(float) / sizeof(Storage);
+    std::int64_t total = 0;
+#if !defined(JNATIVE_PORTABLE_FLOAT_TO_INTEGER) && (defined(__x86_64__) || defined(_M_X64))
+    __m128i sums = _mm_setzero_si128();
+    for (; count >= 4; count -= 4, input += 4 * stride) {
+        __m128 values;
+        std::memcpy(&values, input, sizeof(values));
+        // CVTT produces INT_MIN for either overflow and for NaN. Flip
+        // positive overflows to INT_MAX, then clear unordered lanes.
+        const __m128i overflow = _mm_castps_si128(_mm_cmpge_ps(values, _mm_set1_ps(2147483648.0f)));
+        const __m128i ordered = _mm_castps_si128(_mm_cmpord_ps(values, values));
+        const __m128i ints = _mm_and_si128(ordered, _mm_xor_si128(_mm_cvttps_epi32(values), overflow));
+        const __m128i signs = _mm_srai_epi32(ints, 31);
+        const __m128i pairs = _mm_add_epi64(_mm_unpacklo_epi32(ints, signs), _mm_unpackhi_epi32(ints, signs));
+        sums = _mm_add_epi64(sums, pairs);
+    }
+    total = _mm_cvtsi128_si64(_mm_add_epi64(sums, _mm_srli_si128(sums, 8)));
+#elif !defined(JNATIVE_PORTABLE_FLOAT_TO_INTEGER) && defined(__ARM_NEON)
+    int64x2_t sums = vdupq_n_s64(0);
+    for (; count >= 4; count -= 4, input += 4 * stride) {
+        float32x4_t values;
+        std::memcpy(&values, input, sizeof(values));
+        // NEON truncates, saturates out-of-range inputs and maps NaNs to zero.
+        sums = vpadalq_s32(sums, vcvtq_s32_f32(values));
+    }
+    total = vgetq_lane_s64(sums, 0) + vgetq_lane_s64(sums, 1);
+#endif
+    for (; count > 0; --count, input += stride) {
+        float value;
+        std::memcpy(&value, input, sizeof(value));
+        total += float_to_integer<std::int32_t>(value);
+    }
+    using Unsigned = typename std::make_unsigned<Sum>::type;
+    return signed_value<Sum>(static_cast<Unsigned>(initial) + static_cast<Unsigned>(total));
+}
+
 template<class T> T math_min(T a, T b) { return a <= b ? a : b; }
 template<class T> T math_max(T a, T b) { return a >= b ? a : b; }
 inline bool floating_sign(float value) {

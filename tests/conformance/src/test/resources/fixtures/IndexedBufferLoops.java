@@ -43,6 +43,51 @@ public class IndexedBufferLoops {
         catch (IndexOutOfBoundsException expected) { System.out.println(slice.limit()); }
     }
 
+    static long sumInts(FloatBuffer source, int first, int end, long result) {
+        int i = first;
+        for (; i < end; ++i) result += (int) source.get(i);
+        return result ^ i;
+    }
+
+    static int sumWrapped(FloatBuffer source, int end, int result) {
+        for (int i = 0; i < end; ++i) result = (int) source.get(i) + result;
+        return result;
+    }
+
+    static long sumLongs(FloatBuffer source, int end) {
+        long result = 0;
+        for (int i = 0; i < end; ++i) result += (long) source.get(i);
+        return result;
+    }
+
+    static long withSideEffect(FloatBuffer source, int end) {
+        long result = 0;
+        for (int i = 0; i < end; ++i) {
+            result += (int) source.get(i);
+            result ^= i;
+        }
+        return result;
+    }
+
+    static void checkSums(FloatBuffer buffer) {
+        float[] values = {0x1p31f, -0x1p31f, 0x1.fffffep30f, -0x1.000002p31f,
+                Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NaN, Float.intBitsToFloat(0xffc00071),
+                4.75f, -3.75f, Float.MIN_VALUE, -0.0f, 0.0f, 1.25f, 0x1p30f, 0x1p30f, 0x1p30f};
+        for (int i = 0; i < 130; ++i) buffer.put(i, values[i % values.length]);
+        FloatBuffer view = buffer.asReadOnlyBuffer();
+        long hash = 0;
+        for (int end = 0; end <= 130; ++end) {
+            hash = hash * 31 + sumInts(view, 1, end, Long.MAX_VALUE - 4);
+            hash = hash * 31 + sumWrapped(view, end, Integer.MAX_VALUE - 2);
+        }
+        System.out.println(hash + ":" + view.position() + ":" + sumLongs(view, 130) + ":" + withSideEffect(view, 130));
+        view.limit(64);
+        try { sumInts(view, 1, 65, 0); }
+        catch (IndexOutOfBoundsException expected) { System.out.println("float limit"); }
+        try { sumInts(view, -1, 3, 0); }
+        catch (IndexOutOfBoundsException expected) { System.out.println("float negative"); }
+    }
+
     static void floats(ByteBuffer bytes, ByteOrder order) {
         FloatBuffer buffer = bytes.position(1).order(order).asFloatBuffer();
         float[] input = new float[130];
@@ -63,12 +108,16 @@ public class IndexedBufferLoops {
         }
         try { write(buffer.asReadOnlyBuffer(), input); }
         catch (ReadOnlyBufferException expected) { System.out.println("immutable"); }
+        checkSums(buffer);
     }
 
     public static void main(String[] args) {
         write(null, new float[0]);
         fill(null, 3, 2);
         System.out.println(sum(null, 0));
+        System.out.println(sumInts(null, 5, 5, 17));
+        try { sumInts(null, 0, 1, 0); }
+        catch (NullPointerException expected) { System.out.println("float null"); }
         try { write(null, new float[1]); }
         catch (NullPointerException expected) { System.out.println("null"); }
         bytes(ByteBuffer.allocateDirect(131));

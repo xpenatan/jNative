@@ -2435,36 +2435,35 @@ final class ReadableMethodEmitter {
                     case I2D, L2D, F2D -> Type.DOUBLE_TYPE;
                     default -> Type.INT_TYPE;
                 };
-        push(
-                target,
-                "value",
-                expr(
-                        List.of(value),
-                        v -> {
-                            String input = v.getFirst();
-                            if(opcode == L2I)
-                                return "::jnative::signed32(static_cast<std::uint32_t>("
-                                        + input
-                                        + "))";
-                            if(opcode == I2B || opcode == I2S) {
-                                int mask = opcode == I2B ? 255 : 65535,
-                                        sign = opcode == I2B ? 128 : 32768;
-                                return "(((" + input + " & " + mask + ") ^ " + sign + ") - " + sign
-                                        + ")";
-                            }
-                            if(opcode == I2C) return "(" + input + " & 65535)";
-                            if((value.type.equals(Type.FLOAT_TYPE)
-                                    || value.type.equals(Type.DOUBLE_TYPE))
-                                    && (target.equals(Type.INT_TYPE)
-                                    || target.equals(Type.LONG_TYPE)))
-                                return "::jnative::float_to_integer<"
-                                        + type(target)
-                                        + ">("
-                                        + input
-                                        + ")";
-                            return "static_cast<" + type(target) + ">(" + input + ")";
-                        },
-                        false));
+        Expr conversion = expr(
+                List.of(value),
+                v -> {
+                    String input = v.getFirst();
+                    if(opcode == L2I)
+                        return "::jnative::signed32(static_cast<std::uint32_t>("
+                                + input
+                                + "))";
+                    if(opcode == I2B || opcode == I2S) {
+                        int mask = opcode == I2B ? 255 : 65535,
+                                sign = opcode == I2B ? 128 : 32768;
+                        return "(((" + input + " & " + mask + ") ^ " + sign + ") - " + sign
+                                + ")";
+                    }
+                    if(opcode == I2C) return "(" + input + " & 65535)";
+                    if((value.type.equals(Type.FLOAT_TYPE)
+                            || value.type.equals(Type.DOUBLE_TYPE))
+                            && (target.equals(Type.INT_TYPE)
+                            || target.equals(Type.LONG_TYPE)))
+                        return "::jnative::float_to_integer<"
+                                + type(target)
+                                + ">("
+                                + input
+                                + ")";
+                    return "static_cast<" + type(target) + ">(" + input + ")";
+                },
+                false);
+        conversion.conversionOpcode = opcode;
+        push(target, "value", conversion);
     }
 
     private void permute(int opcode) {
@@ -2766,6 +2765,7 @@ final class ReadableMethodEmitter {
         boolean arrayStore;
         Integer integerConstant;
         int integerOperation = -1;
+        int conversionOpcode = -1;
         Local incrementLocal;
         int incrementAmount;
         String comparisonOperator;
@@ -4366,7 +4366,13 @@ final class ReadableMethodEmitter {
             boolean headerUpdate = out.canMoveUpdate(counted);
             ArrayCursor cursor = headerUpdate ? out.arrayCursor(guard, counted, indent + 1) : null;
             Local sum = cursor == null ? null : cursor.prefixAccumulator(loop, counted);
-            if(sum != null) {
+            FloatIntSum reduction = headerUpdate && cursor == null ? out.floatIntSum(loop, guard, counted) : null;
+            if(reduction != null) {
+                Local accumulator = reduction.accumulator;
+                out.line(indent + 1, accumulator.name + " = ::jnative::sum_float_as_int(" + accumulator.read()
+                        + ", " + reduction.source + ", " + end + " - " + guard.counter.read() + ");");
+                out.line(indent + 1, guard.counter.name + " = " + end + ";");
+            } else if(sum != null) {
                 out.line(indent + 1, sum.name + " = ::jnative::prefix_sum_i32(" + cursor.pointer + ", "
                         + end + " - " + guard.counter.read() + ", " + sum.read() + ");");
                 out.line(indent + 1, guard.counter.name + " = " + end + ";");
@@ -4536,6 +4542,18 @@ final class ReadableMethodEmitter {
 
     private record IndexedLoop(MethodInsnNode call, IndexedBufferAccess access, String pointer, LoopGuard guard) {}
 
+    private record FloatIntSum(Local accumulator, String source) {}
+
+    private static boolean reads(Value value, Local local) {
+        Expr expression = inlined(value);
+        return expression != null && expression.directLocal == local;
+    }
+
+    private static Expr inlined(Value value) {
+        Value canonical = value.canonical();
+        return canonical.inline ? canonical.expression : null;
+    }
+
     private record ArrayCursor(ArrayViewKey array, Local counter, String pointer) {
         boolean matches(ArrayViewKey key, Value index) {
             Value value = index.canonical();
@@ -4565,16 +4583,6 @@ final class ReadableMethodEmitter {
         private boolean access(Expr expression, boolean store) {
             return expression != null && expression.arrayStore == store && array.element.equals(expression.arrayElement)
                     && matches(arrayViewKey(expression.values.getFirst(), array.element), expression.values.get(1));
-        }
-
-        private static boolean reads(Value value, Local local) {
-            Expr expression = inlined(value);
-            return expression != null && expression.directLocal == local;
-        }
-
-        private static Expr inlined(Value value) {
-            Value canonical = value.canonical();
-            return canonical.inline ? canonical.expression : null;
         }
     }
 
@@ -4955,6 +4963,43 @@ final class ReadableMethodEmitter {
         private String increment(CountedLoop counted) {
             Step update = counted.update;
             return (update.expression.incrementAmount > 0 ? "++" : "--") + update.local.name;
+        }
+
+        // Only integer accumulation of individual Java (int) conversions is
+        // associative. An ordered float sum must keep its original loop.
+        FloatIntSum floatIntSum(Loop loop, LoopGuard guard, CountedLoop counted) {
+            if(loop.members.size() != 2 || counted.update.local != guard.counter
+                    || counted.update.expression.incrementAmount != 1) return null;
+            Block body = loop.header.yes == loop.exit ? loop.header.no : loop.header.yes;
+            if(body.steps.size() < 2) return null;
+            int first = checkedByBufferGuard(body.steps.getFirst()) ? 1 : 0;
+            if(body.steps.size() != first + 2 || body.steps.getLast() != counted.update) return null;
+            Step store = body.steps.get(first);
+            if(store.kind != Kind.STORE || !store.expression.passThrough || store.local == guard.counter) return null;
+            boolean wide = store.local.type.equals(Type.LONG_TYPE);
+            if(!wide && !store.local.type.equals(Type.INT_TYPE)) return null;
+            Expr add = inlined(store.expression.values.getFirst());
+            if(add == null || add.integerOperation != (wide ? LADD : IADD)) return null;
+            Value left = add.values.getFirst(), right = add.values.getLast();
+            Expr cast = reads(left, store.local) ? inlined(right) : reads(right, store.local) ? inlined(left) : null;
+            if(wide) {
+                if(cast == null || cast.conversionOpcode != I2L) return null;
+                cast = inlined(cast.values.getFirst());
+            }
+            if(cast == null || cast.conversionOpcode != F2I) return null;
+            Expr load = inlined(cast.values.getFirst());
+            if(load == null) return null;
+            String index = guard.counter.read();
+            if(activeBuffer != null) {
+                if(activeBuffer.access != IndexedBufferAccess.FLOAT_READ || load.generatedCall != activeBuffer.call)
+                    return null;
+                return new FloatIntSum(store.local, activeBuffer.pointer + " + " + index + " * sizeof(float)");
+            }
+            if(guard.condition != null || guard.arrays.size() != 1 || !"float".equals(load.arrayElement)
+                    || load.arrayStore || !reads(load.values.get(1), guard.counter)) return null;
+            ArrayViewKey array = guard.arrays.iterator().next();
+            if(!array.confined || !array.equals(arrayViewKey(load.values.getFirst(), "float"))) return null;
+            return new FloatIntSum(store.local, arrayViews.get(array) + ".address_unchecked(" + index + ")");
         }
 
         ArrayCursor arrayCursor(LoopGuard guard, CountedLoop counted, int indent) {
