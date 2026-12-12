@@ -25,19 +25,8 @@ public final class BuildLookupComparisons {
         if ((args.length != 3 && args.length != 4) || args[0].isBlank() || !args[2].matches("[a-zA-Z0-9_-]+"))
             throw new IllegalArgumentException("Use -PlookupTools=<properties> and a new -PlookupRun=<name>");
         String suite = args.length == 4 ? args[3] : "lookup";
-        String main = switch (suite) {
-            case "general" -> "GeneralPerformanceBenchmark";
-            case "lookup" -> "LookupIsolation";
-            case "map-probe" -> "MapProbeIsolation";
-            case "allocation" -> "AllocationIsolation";
-            case "map-growth" -> "MapGrowthIsolation";
-            case "map-iteration" -> "MapIterationIsolation";
-            case "nested-array" -> "NestedArrayIsolation";
-            case "runtime-cost" -> "RuntimeCostIsolation";
-            case "numeric" -> "NumericPipelineIsolation";
-            case "transfer" -> "TransferIsolation";
-            default -> throw new IllegalArgumentException("Unknown probe suite: " + suite);
-        };
+        ComparisonSuite definition = ComparisonSuite.named(suite);
+        String main = definition.fixture();
         var tools = new Properties();
         try (var reader = Files.newBufferedReader(Path.of(args[0]))) { tools.load(reader); }
         Path root = Path.of(args[1]);
@@ -98,20 +87,7 @@ public final class BuildLookupComparisons {
         var config = new Properties();
         config.setProperty("runName", suite + "-" + args[2]);
         config.setProperty("generator", generator);
-        String referenceKey = switch (suite) {
-            case "general" -> "reference.classes";
-            case "lookup" -> "reference.lookupClasses";
-            case "map-probe" -> "reference.mapProbeClasses";
-            case "allocation" -> "reference.allocationClasses";
-            case "map-growth" -> "reference.mapGrowthClasses";
-            case "map-iteration" -> "reference.mapIterationClasses";
-            case "nested-array" -> "reference.nestedArrayClasses";
-            case "runtime-cost" -> "reference.runtimeCostClasses";
-            case "numeric" -> "reference.numericClasses";
-            case "transfer" -> "reference.transferClasses";
-            default -> throw new IllegalArgumentException(suite);
-        };
-        config.setProperty(referenceKey, classes.toString());
+        config.setProperty(definition.referenceKey(), classes.toString());
         config.setProperty(suite + ".jNative", nativeResult.executable().toString());
         if (priorExecutable != null) config.setProperty(suite + ".Baseline", priorExecutable.toString());
         config.setProperty(suite + ".GraalVM", graal + ".exe");

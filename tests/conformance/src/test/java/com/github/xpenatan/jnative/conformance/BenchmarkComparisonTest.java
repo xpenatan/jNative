@@ -5,10 +5,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.xpenatan.jnative.BuildType;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -20,10 +25,10 @@ class BenchmarkComparisonTest {
     Path temporary;
 
     @Test
-    void fullSelectionContainsAllTenOwnedSuitesAnd166Cases() {
+    void fullSelectionContainsAllOwnedSuitesAndCases() {
         var suites = ProjectComparison.selectedSuites("all");
-        assertEquals(10, suites.size());
-        assertEquals(10, suites.stream().distinct().count());
+        assertEquals(11, suites.size());
+        assertEquals(suites.size(), suites.stream().distinct().count());
         int cases = 0;
         int operations = 0;
         for(String suite : suites) {
@@ -35,9 +40,68 @@ class BenchmarkComparisonTest {
             operations += (int)workloads.stream().map(BenchmarkScores.Case::operation).distinct().count();
             assertTrue(workloads.stream().allMatch(work -> work.suite().equals(suite)));
         }
-        assertEquals(59, operations);
-        assertEquals(166, cases);
+        assertEquals(61, operations);
+        assertEquals(172, cases);
         assertEquals(1, ProjectComparison.selectedSuites("general").size());
+    }
+
+    private Path compileAlgorithms(ComparisonSuite suite) throws Exception {
+        Path source = temporary.resolve(suite.fixture() + ".java");
+        try (var input = getClass().getResourceAsStream("/fixtures/" + source.getFileName())) {
+            Files.copy(input, source);
+        }
+        Path classes = temporary.resolve("classes");
+        ProcessHarness.javac(source, classes, 17);
+        return classes;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"prefix-sum", "lower-bound"})
+    void algorithmChecksumsMatchIndependentResultsAcrossSamples(String operation) throws Exception {
+        var suite = ComparisonSuite.named("algorithms");
+        checkAlgorithm(List.of(ProcessHarness.java(), "-cp", compileAlgorithms(suite).toString(), suite.fixture()), operation);
+    }
+
+    @Test
+    void generatedAndStandaloneAlgorithmsMatchIndependentResults() throws Exception {
+        var suite = ComparisonSuite.named("algorithms");
+        var app = ProcessHarness.behavioralBuilder().classpath(compileAlgorithms(suite)).mainClass(suite.fixture())
+                .buildRoot(temporary.resolve("generated")).buildType(BuildType.RELEASE)
+                .timeout(Duration.ofMinutes(5)).build();
+        Path source = Path.of(System.getProperty("jnative.root"), "tests/conformance/src/test/cpp", suite.cppSource());
+        String generator = System.getProperty("jnative.test.generator", "");
+        if (generator.isBlank())
+            generator = System.getProperty("os.name").startsWith("Windows") ? "MinGW Makefiles" : "Unix Makefiles";
+        Path cpp = BuildMapCppComparison.build(source, temporary.resolve("standalone"), generator, suite);
+        for (String operation : List.of("prefix-sum", "lower-bound")) {
+            checkAlgorithm(List.of(app.executable().toString()), operation);
+            checkAlgorithm(List.of(cpp.toString()), operation);
+        }
+    }
+
+    private void checkAlgorithm(List<String> program, String operation) throws Exception {
+        int size = 257, rounds = 10;
+        var command = new ArrayList<>(program);
+        command.addAll(List.of(operation, Integer.toString(size), Integer.toString(rounds), "2"));
+        var result = ProcessHarness.run(temporary, command, Duration.ofSeconds(30));
+        assertEquals(0, result.exitCode(), result.text());
+        long expected = 0;
+        if (operation.equals("prefix-sum")) {
+            int[] values = new int[size];
+            Arrays.setAll(values, i -> i + 1);
+            for (int r = 0; r < rounds; r++) Arrays.parallelPrefix(values, Integer::sum);
+            for (int i = 0; i < size; i++) expected += Integer.toUnsignedLong(values[i]) * (1 + i % 7);
+        } else {
+            long state = 42;
+            for (int i = 0; i < size * rounds; i++) {
+                state = (state * 1664525 + 1013904223) & 0xffffffffL;
+                // The array contains all even keys starting at zero.
+                long key = (state >> 16) % (2 * size + 1) - 1;
+                expected += (key + 1) / 2;
+            }
+        }
+        for (var sample : BenchmarkScores.parseOutput(result.text(), operation, size, rounds, 2))
+            assertEquals(Long.toString(expected), sample.checksum(), command.toString());
     }
 
     @Test

@@ -28,7 +28,9 @@ class FullMatrixSourceStabilityTest {
         String baseline = System.getProperty("jnative.comparison.sourceBaseline", "");
         assumeTrue(!baseline.isBlank(), "Opt-in full-matrix source baseline");
         Path root = Path.of(baseline);
-        var suites = ProjectComparison.selectedSuites("all");
+        // Older baselines predate some current suites. Use their original order.
+        var suites = ComparisonReport.readCsv(Files.readString(root.resolve("suite-status.csv"))).stream()
+                .map(row -> row.get("Suite")).toList();
         var affected = new ArrayList<String>();
         for(int index = 0; index < suites.size(); index++) {
             String suite = suites.get(index);

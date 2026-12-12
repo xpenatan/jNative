@@ -53,7 +53,8 @@ public final class ComparisonReport {
                     selection.load(input);
                 }
             } else {
-                selection.setProperty("cases", suite + ":.*");
+                // A native build can fail before its benchmark.properties exists.
+                selection.setProperty("cases", suite + ":(?:" + metadata.getProperty("CaseFilter", ".*") + ")");
             }
             List<BenchmarkScores.Case> expected = BenchmarkScores.cases(selection);
             if(expected.isEmpty() || expected.stream().anyMatch(work -> !work.suite().equals(suite))

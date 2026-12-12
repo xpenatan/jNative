@@ -10,24 +10,17 @@ public final class BuildMapCppComparison {
     public static void main(String[] args) throws Exception {
         if ((args.length != 4 && args.length != 5) || !args[3].matches("[a-zA-Z0-9_-]+"))
             throw new IllegalArgumentException("Expected source, build directory, generator, new run name and optional suite");
-        String suite = args.length == 5 ? args[4] : "map-probe";
-        String target = switch (suite) {
-            case "map-probe" -> "map_probe_cpp";
-            case "lookup" -> "lookup_cpp";
-            case "allocation" -> "allocation_cpp";
-            case "general" -> "general_cpp";
-            case "map-growth" -> "map_growth_cpp";
-            case "map-iteration" -> "map_iteration_cpp";
-            case "nested-array" -> "nested_array_cpp";
-            case "runtime-cost" -> "runtime_cost_cpp";
-            case "numeric" -> "numeric_cpp";
-            case "transfer" -> "transfer_cpp";
-            default -> throw new IllegalArgumentException("Unknown C++ probe suite: " + suite);
-        };
-        Path root = Path.of(args[1]);
+        ComparisonSuite suite = ComparisonSuite.named(args.length == 5 ? args[4] : "map-probe");
+        build(Path.of(args[0]), Path.of(args[1]).resolve(args[3]), args[2], suite);
+    }
+
+    static Path build(Path source, Path directory, String generator, ComparisonSuite definition) throws Exception {
+        String suite = definition.id();
+        String target = definition.cppTarget();
+        Path root = directory.toAbsolutePath().getParent();
         Files.createDirectories(root);
-        Path output = Files.createDirectory(root.resolve(args[3]));
-        Files.copy(Path.of(args[0]), output.resolve("probe.cpp"));
+        Path output = Files.createDirectory(directory.toAbsolutePath());
+        Files.copy(source, output.resolve("probe.cpp"));
         Files.writeString(output.resolve("CMakeLists.txt"), """
                 cmake_minimum_required(VERSION 3.24)
                 project(%1$s CXX)
@@ -59,16 +52,25 @@ public final class BuildMapCppComparison {
         }
         Path nativeOutput = output.resolve("native");
         BuildLookupComparisons.run(output, List.of("cmake", "-S", output.toString(), "-B", nativeOutput.toString(),
-                "-G", args[2], "-DCMAKE_BUILD_TYPE=Release"), 120);
+                "-G", generator, "-DCMAKE_BUILD_TYPE=Release"), 120);
         BuildLookupComparisons.run(output, List.of("cmake", "--build", nativeOutput.toString(), "--config", "Release",
                 "--parallel", "2"), 120);
         if(tunedLists) {
-            BuildLookupComparisons.run(output, List.of(nativeOutput.resolve("Release/general_stack_cpp.exe").toString(), "--verify-list"), 60);
-            BuildLookupComparisons.run(output, List.of(nativeOutput.resolve("Release/general_small_cpp.exe").toString(), "--verify-list"), 60);
-            BuildLookupComparisons.run(output, List.of(nativeOutput.resolve("Release/general_small32_cpp.exe").toString(), "--verify-list"), 60);
+            for (String candidate : List.of("general_stack_cpp", "general_small_cpp", "general_small32_cpp"))
+                BuildLookupComparisons.run(output, List.of(executable(nativeOutput, candidate).toString(), "--verify-list"), 60);
             System.out.println("All native list candidates pass element, boundary and move-ownership verification.");
         }
         System.out.println("C++ probe build: " + nativeOutput);
+        return executable(nativeOutput, target);
+    }
+
+    static Path executable(Path build, String target) {
+        String name = System.getProperty("os.name").startsWith("Windows") ? target + ".exe" : target;
+        for (Path directory : List.of(build.resolve("Release"), build)) {
+            Path binary = directory.resolve(name);
+            if (Files.isRegularFile(binary)) return binary;
+        }
+        throw new IllegalStateException("Missing C++ executable " + name + " in " + build);
     }
 
     private static void appendListCandidate(Path output, String target, String definition) throws Exception {

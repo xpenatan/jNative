@@ -9,25 +9,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Properties;
 import java.util.regex.Pattern;
 
 /** One repository-owned build, verification and timing workflow. */
 public final class ProjectComparison {
-    private static final List<String> ALL_SUITES = List.of("general", "lookup", "map-probe", "allocation",
-            "map-growth", "map-iteration", "nested-array", "runtime-cost", "numeric", "transfer");
-    private static final Map<String, String> CPP_SOURCES = Map.of(
-            "general", "general_performance.cpp",
-            "lookup", "lookup_isolation.cpp",
-            "map-probe", "map_probe_isolation.cpp",
-            "allocation", "allocation_isolation.cpp",
-            "map-growth", "map_growth_isolation.cpp",
-            "map-iteration", "map_iteration_isolation.cpp",
-            "nested-array", "nested_array_isolation.cpp",
-            "runtime-cost", "runtime_cost_isolation.cpp",
-            "numeric", "numeric_pipeline_isolation.cpp",
-            "transfer", "transfer_isolation.cpp");
+    private static final List<String> ALL_SUITES = ComparisonSuite.ids();
 
     private ProjectComparison() {
     }
@@ -48,9 +35,9 @@ public final class ProjectComparison {
             runAll(args);
             return;
         }
-        String sourceName = CPP_SOURCES.get(suite);
-        if(sourceName == null) throw new IllegalArgumentException("Unknown project comparison suite: " + suite);
-        Pattern.compile(args[5]);
+        ComparisonSuite definition = ComparisonSuite.named(suite);
+        if(cases(suite, args[5]).isEmpty())
+            throw new IllegalArgumentException("The case filter selected no workloads");
         int processes = Integer.parseInt(args[6]);
         if(processes < 1 || processes > 32)
             throw new IllegalArgumentException("comparisonProcesses must be between 1 and 32");
@@ -60,7 +47,7 @@ public final class ProjectComparison {
         calibrationOptions.setProperty("calibration.maxSampleMillis", System.getProperty("jnative.comparison.maxSampleMillis", "2000"));
         calibrationOptions.setProperty("calibration.maxSetupMiB", System.getProperty("jnative.comparison.maxSetupMiB", "64"));
         BenchmarkCalibration.from(calibrationOptions);
-        Path cppSource = Path.of(args[4]).resolve(sourceName).toAbsolutePath().normalize();
+        Path cppSource = Path.of(args[4]).resolve(definition.cppSource()).toAbsolutePath().normalize();
         if(!Files.isRegularFile(cppSource)) throw new IllegalArgumentException("Missing C++ workload: " + cppSource);
         Path baseline = args[7].isBlank() ? null : Path.of(args[7]).toAbsolutePath().normalize();
         if(baseline != null && !Files.isRegularFile(baseline))
@@ -89,15 +76,13 @@ public final class ProjectComparison {
             config.load(reader);
         }
         String generator = config.getProperty("generator");
-        BuildMapCppComparison.main(new String[]{cppSource.toString(), output.resolve("cpp").toString(), generator, "build", suite});
-        String target = suite.equals("general") ? "general_cpp" : suite.replace('-', '_') + "_cpp";
-        Path cppExecutable = output.resolve("cpp/build/native/Release/" + target + ".exe");
-        if(!Files.isRegularFile(cppExecutable)) throw new IllegalStateException("Missing C++ executable: " + cppExecutable);
+        Path cppExecutable = BuildMapCppComparison.build(cppSource, output.resolve("cpp/build"), generator, definition);
         config.setProperty(suite + ".Cpp", cppExecutable.toString());
         if(suite.equals("general") && Boolean.getBoolean("jnative.comparison.cppTuning")) {
-            config.setProperty("general.CppStack", output.resolve("cpp/build/native/Release/general_stack_cpp.exe").toString());
-            config.setProperty("general.CppSmall", output.resolve("cpp/build/native/Release/general_small_cpp.exe").toString());
-            config.setProperty("general.CppSmall32", output.resolve("cpp/build/native/Release/general_small32_cpp.exe").toString());
+            Path build = output.resolve("cpp/build/native");
+            config.setProperty("general.CppStack", BuildMapCppComparison.executable(build, "general_stack_cpp").toString());
+            config.setProperty("general.CppSmall", BuildMapCppComparison.executable(build, "general_small_cpp").toString());
+            config.setProperty("general.CppSmall32", BuildMapCppComparison.executable(build, "general_small32_cpp").toString());
         }
         config.setProperty("general.cppCases", ".*");
         config.setProperty("cases", suite + ":(?:" + args[5] + ")");
@@ -118,9 +103,7 @@ public final class ProjectComparison {
 
     static List<String> selectedSuites(String selection) {
         if(selection.equals("all")) return ALL_SUITES;
-        if(!CPP_SOURCES.containsKey(selection))
-            throw new IllegalArgumentException("Unknown project comparison suite: " + selection);
-        return List.of(selection);
+        return List.of(ComparisonSuite.named(selection).id());
     }
 
     private static List<BenchmarkScores.Case> cases(String suite, String filter) {
@@ -130,12 +113,14 @@ public final class ProjectComparison {
     }
 
     private static void listCases() {
-        System.out.println("Suite,Operation,Size,DefaultRounds,CppSource");
+        System.out.println("Suite,Operation,Size,DefaultRounds,CppSource,JavaSource");
         int count = 0;
         for(String suite : ALL_SUITES) {
+            ComparisonSuite definition = ComparisonSuite.named(suite);
             for(var work : cases(suite, ".*")) {
                 System.out.println(suite + "," + work.operation() + "," + work.size() + "," + work.rounds()
-                        + ",src/test/cpp/" + CPP_SOURCES.get(suite));
+                        + ",src/test/cpp/" + definition.cppSource()
+                        + ",src/test/resources/fixtures/" + definition.fixture() + ".java");
                 count++;
             }
         }
@@ -190,9 +175,16 @@ public final class ProjectComparison {
                     + failures.size() + " failed suites.");
         }
         long elapsed = Duration.between(started, Instant.now()).toMillis();
-        Files.writeString(output.resolve("metadata.txt"), "Suites=" + selected.size() + "\nCases=" + totalCases
-                + "\nCasesInCompletedSuites=" + completedCases + "\nFailedSuites=" + String.join(",", failures)
-                + "\nTotalElapsedMillis=" + elapsed + "\n");
+        var metadata = new Properties();
+        metadata.setProperty("Suites", Integer.toString(selected.size()));
+        metadata.setProperty("Cases", Integer.toString(totalCases));
+        metadata.setProperty("CasesInCompletedSuites", Integer.toString(completedCases));
+        metadata.setProperty("FailedSuites", String.join(",", failures));
+        metadata.setProperty("TotalElapsedMillis", Long.toString(elapsed));
+        metadata.setProperty("CaseFilter", args[5]);
+        try(var writer = Files.newBufferedWriter(output.resolve("metadata.txt"))) {
+            metadata.store(writer, "Completed comparison");
+        }
         System.out.println("Full comparison completed in " + elapsed + " ms: " + output.resolve("suite-status.csv"));
         ComparisonReport.write(output);
         if(!failures.isEmpty())

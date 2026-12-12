@@ -5,7 +5,7 @@ framework, renderer, graphics driver, sibling checkout, external application
 executable, or another project's build helper. Comparators are jNative,
 GraalVM Native Image and equivalent standalone C++.
 
-The default `all` selection runs ten suites: **59 operations and 166 default
+The default `all` selection runs eleven suites with **61 operations and 172 default
 size combinations**. The `general` suite covers integer arithmetic, interface dispatch,
 reference and typed-array allocation, list/map growth, cold string hashing, and
 string searches. String input preparation and output are outside measured
@@ -134,7 +134,33 @@ Select independent probes with `-PcomparisonSuite=<suite>`:
 | `map-iteration` | 3 | 9 | Dense/sparse hash and linked-map iteration |
 | `nested-array` | 4 | 12 | Nested versus flat array traversal |
 | `runtime-cost` | 5 | 10 | Reference stores and scalar/bulk buffer access |
-| Total | 59 | 166 | Each operation may have several sizes |
+| `algorithms` | 2 | 6 | In-place prefix sums and binary searches for insertion points |
+| Total | 61 | 172 | Each operation may have several sizes |
+
+For a focused comparison of all six algorithm cases, use a fresh run name.
+
+```text
+gradlew.bat :tests:conformance:compareImplementations -PcomparisonTools=<absolute-properties-path> -PcomparisonRun=algo-01 -PcomparisonSuite=algorithms
+```
+
+[`AlgorithmIsolation.java`](src/test/resources/fixtures/AlgorithmIsolation.java)
+and [`algorithm_isolation.cpp`](src/test/cpp/algorithm_isolation.cpp) operate on
+16, 256 or 4,096 integers. A `prefix-sum` round replaces every element with
+the sum through that position, wrapping at 32 bits. Each round starts with the
+preceding round's output. C++ uses `std::partial_sum` with unsigned integers.
+The weighted checksum reads every output element after timing.
+
+Each `lower-bound` round makes one query per array element. Both programs use
+the same seeded sequence of present and missing keys. The timed work includes
+generating keys, finding insertion positions and adding them to a checksum.
+C++ uses `std::lower_bound`. Both operations allocate and initialize the array
+before timing. Compare elapsed times within a row because the calibrated work
+count can vary across sizes.
+
+The desktop `platformTest` task builds both the generated and standalone C++
+algorithms using CMake. It checks repeated samples against independent JVM
+calculations on 257 elements. This correctness test runs without GraalVM and
+sets no timing threshold. Use `compareImplementations` for timed comparisons.
 
 Use `-PcomparisonSuite=all` (the default) for the full selection or name one suite
 for focused work. Case filters apply to each suite's operation and size; suites
@@ -151,6 +177,7 @@ gradlew.bat :tests:conformance:listComparisonCases
 The Java examples are executable source files under `src/test/resources/fixtures`.
 For example, `GeneralPerformanceBenchmark.java` owns the actual timed loop and
 checksum output. Equivalent C++ code lives in `src/test/cpp/general_performance.cpp`.
+`ComparisonSuite.java` maps suite IDs to Java fixtures, bytecode and C++ sources.
 `ProjectComparison.java` orchestrates builds, and `BenchmarkScores.java` performs
 verification and starts measured processes. JUnit tests validate semantics and
 the harness; they do not assert that one implementation is faster.

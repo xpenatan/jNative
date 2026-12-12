@@ -43,6 +43,23 @@ class ComparisonReportTest {
     }
 
     @Test
+    void failedBuildRetainsOnlySelectedCasesWhenNoSuiteConfigurationWasWritten() throws Exception {
+        Path root = Files.createDirectory(temporary.resolve("filtered"));
+        Files.writeString(root.resolve("metadata.txt"),
+                "Suites=1\nCases=1\nCasesInCompletedSuites=0\nCaseFilter=prefix-sum:256|array-copy:20\n");
+        Files.writeString(root.resolve("suite-status.csv"), """
+                Suite,Cases,Status,ElapsedMillis,TimingsFile,ErrorFile
+                algorithms,1,FAIL,10,,00-algorithms-failure.log
+                """);
+        ComparisonReport.write(root);
+        var rows = ComparisonReport.readCsv(Files.readString(root.resolve("all-cases.csv")));
+        assertEquals(1, rows.size());
+        assertEquals("algorithms:prefix-sum:256", rows.getFirst().get("CaseId"));
+        assertEquals("FAIL", rows.getFirst().get("SuiteStatus"));
+        assertTrue(rows.getFirst().get("CppMs").isEmpty());
+    }
+
+    @Test
     void stringLookupCostsUseMeasuredRoundsForEachSize() throws Exception {
         Path root = Files.createDirectory(temporary.resolve("string-lookups"));
         Files.writeString(root.resolve("metadata.txt"), "Suites=1\nCases=2\nCasesInCompletedSuites=2\n");

@@ -37,6 +37,7 @@ public final class BenchmarkScores {
     private static final List<String> NESTED_ARRAY = List.of("rows-8", "rows-24", "rows-variable", "flat-24");
     private static final List<String> RUNTIME_COST = List.of("store-rows", "store-objects", "store-cells", "buffer-bulk", "buffer-scalar");
     private static final List<String> TRANSFER = List.of("array-copy", "buffer-copy", "buffer-swap");
+    private static final List<String> ALGORITHMS = List.of("prefix-sum", "lower-bound");
     private static final List<String> NUMERIC = List.of("fields", "lookup", "pack", "pipeline", "repeat-local", "repeat-field");
     private static final List<String> LOOKUP = List.of("hash", "get-same", "get-equal", "get-miss", "put-replace", "scan");
     private static final List<String> MAP_PROBE = List.of("hash-erased", "hash-typed", "hash-object", "hash-identity",
@@ -94,18 +95,9 @@ public final class BenchmarkScores {
         Instant started = Instant.now();
         List<Case> selected = selectedCases().stream().map(this::boundedInitialCase).toList();
         if (selected.isEmpty()) throw new IllegalArgumentException("The case filter selected no workloads");
-        compileFixtures();
-        if (selected.stream().anyMatch(work -> work.suite().equals("general"))) prepare("general", "GeneralPerformanceBenchmark");
-        if (selected.stream().anyMatch(work -> work.suite().equals("identity"))) prepare("identity", "IdentityHashBenchmark");
-        if (selected.stream().anyMatch(work -> work.suite().equals("lookup"))) prepare("lookup", "LookupIsolation");
-        if (selected.stream().anyMatch(work -> work.suite().equals("map-probe"))) prepare("map-probe", "MapProbeIsolation");
-        if (selected.stream().anyMatch(work -> work.suite().equals("allocation"))) prepare("allocation", "AllocationIsolation");
-        if (selected.stream().anyMatch(work -> work.suite().equals("map-growth"))) prepare("map-growth", "MapGrowthIsolation");
-        if (selected.stream().anyMatch(work -> work.suite().equals("map-iteration"))) prepare("map-iteration", "MapIterationIsolation");
-        if (selected.stream().anyMatch(work -> work.suite().equals("nested-array"))) prepare("nested-array", "NestedArrayIsolation");
-        if (selected.stream().anyMatch(work -> work.suite().equals("runtime-cost"))) prepare("runtime-cost", "RuntimeCostIsolation");
-        if (selected.stream().anyMatch(work -> work.suite().equals("numeric"))) prepare("numeric", "NumericPipelineIsolation");
-        if (selected.stream().anyMatch(work -> work.suite().equals("transfer"))) prepare("transfer", "TransferIsolation");
+        var suites = selected.stream().map(Case::suite).distinct().map(ComparisonSuite::forReplay).toList();
+        compileFixtures(suites);
+        for (var suite : suites) prepare(suite.id(), suite.fixture());
         var binaries = new StringBuilder("Suite,Variant,Path,SHA256\n");
         for (var suite : executables.entrySet())
             for (var entry : suite.getValue().entrySet())
@@ -180,6 +172,9 @@ public final class BenchmarkScores {
         for (String operation : NUMERIC)
             for (int size : List.of(256, 4096))
                 cases.add(new Case("numeric", operation, size, Math.max(1, 2000000 / size)));
+        for (String operation : ALGORITHMS)
+            for (int size : List.of(16, 256, 4096))
+                cases.add(new Case("algorithms", operation, size, 2_000_000 / size));
         for (String operation : TRANSFER)
             for (int size : List.of(20, 4096, 163820))
                 cases.add(new Case("transfer", operation, size, Math.max(1, 16777216 / size)));
@@ -210,23 +205,11 @@ public final class BenchmarkScores {
         return value;
     }
 
-    private void compileFixtures() throws Exception {
+    private void compileFixtures(List<ComparisonSuite> suites) throws Exception {
         Path sources = Files.createDirectory(output.resolve("fixtures"));
         var arguments = new ArrayList<>(List.of("--release", "17", "-g", "-encoding", "UTF-8", "-d", classes.toString()));
-        boolean lookup = selectedCases().stream().anyMatch(work -> work.suite().equals("lookup"));
-        var fixtures = new ArrayList<String>();
-        if (selectedCases().stream().anyMatch(work -> work.suite().equals("general"))) fixtures.add("GeneralPerformanceBenchmark");
-        if (selectedCases().stream().anyMatch(work -> work.suite().equals("identity"))) fixtures.add("IdentityHashBenchmark");
-        if (lookup) fixtures.add("LookupIsolation");
-        if (selectedCases().stream().anyMatch(work -> work.suite().equals("map-probe"))) fixtures.add("MapProbeIsolation");
-        if (selectedCases().stream().anyMatch(work -> work.suite().equals("allocation"))) fixtures.add("AllocationIsolation");
-        if (selectedCases().stream().anyMatch(work -> work.suite().equals("map-growth"))) fixtures.add("MapGrowthIsolation");
-        if (selectedCases().stream().anyMatch(work -> work.suite().equals("map-iteration"))) fixtures.add("MapIterationIsolation");
-        if (selectedCases().stream().anyMatch(work -> work.suite().equals("nested-array"))) fixtures.add("NestedArrayIsolation");
-        if (selectedCases().stream().anyMatch(work -> work.suite().equals("runtime-cost"))) fixtures.add("RuntimeCostIsolation");
-        if (selectedCases().stream().anyMatch(work -> work.suite().equals("numeric"))) fixtures.add("NumericPipelineIsolation");
-        if (selectedCases().stream().anyMatch(work -> work.suite().equals("transfer"))) fixtures.add("TransferIsolation");
-        for (String name : fixtures) {
+        for (var suite : suites) {
+            String name = suite.fixture();
             Path source = sources.resolve(name + ".java");
             try (var input = BenchmarkScores.class.getResourceAsStream("/fixtures/" + name + ".java")) {
                 if (input == null) throw new IOException("Missing fixture " + name);
@@ -240,16 +223,9 @@ public final class BenchmarkScores {
         try (var files = Files.list(classes)) {
             for (Path file : files.sorted().toList()) {
                 String name = file.getFileName().toString();
-                String referenceKey = name.startsWith("LookupIsolation") ? "reference.lookupClasses"
-                        : name.startsWith("MapProbeIsolation") ? "reference.mapProbeClasses"
-                        : name.startsWith("AllocationIsolation") ? "reference.allocationClasses"
-                        : name.startsWith("MapGrowthIsolation") ? "reference.mapGrowthClasses"
-                        : name.startsWith("MapIterationIsolation") ? "reference.mapIterationClasses"
-                        : name.startsWith("NestedArrayIsolation") ? "reference.nestedArrayClasses"
-                        : name.startsWith("RuntimeCostIsolation") ? "reference.runtimeCostClasses"
-                        : name.startsWith("NumericPipelineIsolation") ? "reference.numericClasses"
-                        : name.startsWith("TransferIsolation") ? "reference.transferClasses"
-                        : name.startsWith("IdentityHashBenchmark") ? "reference.identityClasses" : "reference.classes";
+                String referenceKey = suites.stream()
+                        .filter(suite -> name.equals(suite.fixture() + ".class") || name.startsWith(suite.fixture() + "$"))
+                        .findFirst().orElseThrow(() -> new IOException("Unexpected fixture class: " + name)).referenceKey();
                 Path reference = Path.of(required(referenceKey)).resolve(file.getFileName());
                 String sha = hash(file);
                 if (!sha.equals(hash(reference)))
@@ -295,7 +271,8 @@ public final class BenchmarkScores {
         executables.put(suite, variants);
     }
 
-    private void verifyMapSuite(List<Case> selected, String suite, String fixture, List<String> operations) throws Exception {
+    private void verifySmallInputs(List<Case> selected, String suite, List<String> operations) throws Exception {
+        String fixture = ComparisonSuite.named(suite).fixture();
         for (String operation : operations) {
             if (selected.stream().noneMatch(work -> work.suite().equals(suite) && work.operation().equals(operation))) continue;
             for (int size : List.of(17, 257)) {
@@ -319,12 +296,13 @@ public final class BenchmarkScores {
         for (Case work : selected)
             for (String variant : List.of("GraalVM", "Cpp"))
                 if (unavailable(work, variant)) verification.add("Declared unavailable comparator: " + work.key() + " " + variant);
-        verifyMapSuite(selected, "map-growth", "MapGrowthIsolation", MAP_GROWTH);
-        verifyMapSuite(selected, "map-iteration", "MapIterationIsolation", MAP_ITERATION);
-        verifyMapSuite(selected, "nested-array", "NestedArrayIsolation", NESTED_ARRAY);
-        verifyMapSuite(selected, "runtime-cost", "RuntimeCostIsolation", RUNTIME_COST);
-        verifyMapSuite(selected, "numeric", "NumericPipelineIsolation", NUMERIC);
-        verifyMapSuite(selected, "transfer", "TransferIsolation", TRANSFER);
+        verifySmallInputs(selected, "map-growth", MAP_GROWTH);
+        verifySmallInputs(selected, "map-iteration", MAP_ITERATION);
+        verifySmallInputs(selected, "nested-array", NESTED_ARRAY);
+        verifySmallInputs(selected, "runtime-cost", RUNTIME_COST);
+        verifySmallInputs(selected, "numeric", NUMERIC);
+        verifySmallInputs(selected, "transfer", TRANSFER);
+        verifySmallInputs(selected, "algorithms", ALGORITHMS);
         for (String operation : ALLOCATION) {
             if (selected.stream().noneMatch(work -> work.suite().equals("allocation") && work.operation().equals(operation))) continue;
             for (int rounds : List.of(10, 73)) {
@@ -406,20 +384,7 @@ public final class BenchmarkScores {
     }
 
     private void verifyExactCase(Case work) throws Exception {
-        String fixture = switch(work.suite()) {
-            case "general" -> "GeneralPerformanceBenchmark";
-            case "identity" -> "IdentityHashBenchmark";
-            case "lookup" -> "LookupIsolation";
-            case "map-probe" -> "MapProbeIsolation";
-            case "allocation" -> "AllocationIsolation";
-            case "map-growth" -> "MapGrowthIsolation";
-            case "map-iteration" -> "MapIterationIsolation";
-            case "nested-array" -> "NestedArrayIsolation";
-            case "runtime-cost" -> "RuntimeCostIsolation";
-            case "numeric" -> "NumericPipelineIsolation";
-            case "transfer" -> "TransferIsolation";
-            default -> throw new IllegalArgumentException("Unknown suite: " + work.suite());
-        };
+        String fixture = ComparisonSuite.forReplay(work.suite()).fixture();
         Result expected = jvm(fixture, work.arguments(1));
         requireSuccess(expected);
         String checksum = parseOutput(expected.text(), work.operation(), work.size(), work.rounds(), 1).getFirst().checksum();
