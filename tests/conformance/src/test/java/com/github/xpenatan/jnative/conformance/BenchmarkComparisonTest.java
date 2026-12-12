@@ -124,20 +124,27 @@ class BenchmarkComparisonTest {
         var operations = BenchmarkScores.cases(selection).stream().map(BenchmarkScores.Case::operation).distinct().toList();
         int size = 65, rounds = 7;
         for (String operation : operations) {
+            // Check thread teardown across repeated joins and fresh processes.
+            boolean handoff = operation.equals("worker-handoff");
+            int samples = handoff ? 32 : 2;
             var command = new ArrayList<>(List.of(ProcessHarness.java(), "-cp", classes.toString(), suite.fixture()));
-            var arguments = List.of(operation, Integer.toString(size), Integer.toString(rounds), "2");
+            var arguments = List.of(operation, Integer.toString(size), Integer.toString(rounds), Integer.toString(samples));
             command.addAll(arguments);
             var reference = ProcessHarness.run(temporary, command, Duration.ofSeconds(30));
             assertEquals(0, reference.exitCode(), reference.text());
-            var expected = BenchmarkScores.parseChecksums(reference.text(), operation, size, rounds, 2);
-            assertEquals(expected.getFirst(), expected.getLast(), operation);
+            var expected = BenchmarkScores.parseChecksums(reference.text(), operation, size, rounds, samples);
+            assertEquals(1, expected.stream().distinct().count(), operation);
             for (Path program : List.of(nativeApp, cpp)) {
                 var nativeCommand = new ArrayList<>(List.of(program.toString()));
                 nativeCommand.addAll(arguments);
-                var result = ProcessHarness.run(temporary, nativeCommand, Duration.ofSeconds(30));
-                assertEquals(0, result.exitCode(), result.text());
-                for (var checksum : BenchmarkScores.parseChecksums(result.text(), operation, size, rounds, 2))
-                    assertEquals(expected.getFirst(), checksum, operation + " " + program);
+                int processes = handoff ? 8 : 1;
+                for (int run = 0; run < processes; ++run) {
+                    String context = program + " " + operation + " run " + (run + 1);
+                    var result = ProcessHarness.run(temporary, nativeCommand, Duration.ofSeconds(30));
+                    assertEquals(0, result.exitCode(), context + "\n" + result.text());
+                    assertEquals(expected, BenchmarkScores.parseChecksums(result.text(), operation, size, rounds,
+                            samples), context);
+                }
             }
         }
     }
