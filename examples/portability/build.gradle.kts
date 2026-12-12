@@ -6,6 +6,7 @@ plugins {
 dependencies {
     implementation(project(":jNative:core"))
     implementation(project(":jNative:interop"))
+    runtimeOnly(project(":examples:tools"))
 }
 
 val builderMain = "com.github.xpenatan.jnative.examples.portability.BuildPortability"

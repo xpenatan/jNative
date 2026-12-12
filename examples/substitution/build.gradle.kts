@@ -6,6 +6,7 @@ plugins {
 dependencies {
     implementation(project(":jNative:core"))
     implementation(project(":examples:substitution-fixtures:library"))
+    runtimeOnly(project(":examples:tools"))
 }
 
 val providerJar = evaluationDependsOn(":examples:substitution-fixtures:provider").tasks.named<Jar>("jar")

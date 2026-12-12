@@ -5,6 +5,7 @@ plugins {
 
 dependencies {
     implementation(project(":jNative:core"))
+    runtimeOnly(project(":examples:tools"))
 }
 
 val builderMainClass = "com.github.xpenatan.jnative.examples.nativeinterop.BuildNativeInterop"

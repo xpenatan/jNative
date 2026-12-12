@@ -18,8 +18,8 @@ public final class ExamplePlatformsPlugin implements Plugin<Project> {
     @Override
     public void apply(Project example) {
         example.getPluginManager().apply(JavaPlugin.class);
-        Project tools = example.evaluationDependsOn(":examples:tools");
-        SourceSet runner = mainSources(tools);
+        // The example owns its runtime classpath, including the platform runner.
+        SourceSet runner = mainSources(example);
         registerPlatformTask(example, runner, "verify_host", "host", "verify");
         registerPlatformTask(example, runner, "build_macos", "macos", "build");
         registerPlatformTask(example, runner, "run_macos", "macos", "run");

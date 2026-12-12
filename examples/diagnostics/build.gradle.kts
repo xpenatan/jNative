@@ -5,6 +5,7 @@ plugins {
 
 dependencies {
     implementation(project(":jNative:core"))
+    runtimeOnly(project(":examples:tools"))
     testImplementation(project(":jNative:cli"))
 }
 

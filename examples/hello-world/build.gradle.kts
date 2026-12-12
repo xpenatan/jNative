@@ -5,6 +5,7 @@ plugins {
 
 dependencies {
     implementation(project(":jNative:core"))
+    runtimeOnly(project(":examples:tools"))
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
 }
