@@ -75,7 +75,9 @@ std::vector<std::string> parameters(const std::string& descriptor) {
 std::string result_type(const std::string& descriptor) { return descriptor.substr(descriptor.find(')') + 1); }
 Object* class_array(const std::vector<std::string>& names) {
     LocalRoot<> array(new_array("[Ljava/lang/Class;", static_cast<std::int32_t>(names.size())));
-    for (std::size_t i = 0; i < names.size(); ++i) reference_set(array.get(), static_cast<std::int32_t>(i), reflection_class(names[i]));
+    // Interface names such as "I" are legal binary names as well as primitive descriptors.
+    for (std::size_t i = 0; i < names.size(); ++i)
+        reference_set(array.get(), static_cast<std::int32_t>(i), class_object(names[i]));
     return array.get();
 }
 bool widens(char from, char to) {
@@ -297,8 +299,13 @@ Object* reflection_fields(Object* type) {
 Object* reflection_method(Object* type, Object* name, Object* parameter_types, bool constructor) {
     std::string text = constructor ? "<init>" : utf8(as_string(name)->value);
     std::vector<std::string> arguments;
-    if (parameter_types) for (int i = 0; i < array_length(parameter_types); ++i)
-        arguments.push_back(as_class(reference_get(parameter_types, i))->name);
+    if (parameter_types) {
+        for (int i = 0; i < array_length(parameter_types); ++i) {
+            auto parameter = reference_get(parameter_types, i);
+            if (!parameter) raise("java/lang/NoSuchMethodException", text.c_str());
+            arguments.push_back(as_class(parameter)->name);
+        }
+    }
     const ReflectMethod* selected = nullptr;
     std::string owner = as_class(type)->name;
     auto list = primitive(owner) || (constructor && owner[0] == '[') ? std::vector<const ReflectMethod*>{}
@@ -334,7 +341,11 @@ Object* reflection_member_type(Object* member) {
     auto value = as_member(member);
     return reflection_class(value->field ? value->field->descriptor : result_type(value->method->descriptor));
 }
-Object* reflection_parameters(Object* member) { return class_array(parameters(as_member(member)->method->descriptor)); }
+Object* reflection_parameters(Object* member) {
+    auto names = parameters(as_member(member)->method->descriptor);
+    for (auto& name : names) name = type_name(name);
+    return class_array(names);
+}
 int reflection_parameter_count(Object* member) { return static_cast<int>(parameters(as_member(member)->method->descriptor).size()); }
 bool reflection_member_equals(Object* first, Object* second) {
     auto a = as_member(first), b = dynamic_cast<ReflectionMember*>(second);

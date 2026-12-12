@@ -252,6 +252,36 @@ class ReflectionTest {
     }
 
     @Test
+    void lookupDistinguishesBinaryNamesDescriptorsAndNullParameters() throws Exception {
+        compare(
+                "Lookup",
+                """
+                        interface I {}
+                        public class Lookup implements I {
+                            public Lookup() {}
+                            public Lookup(int number) {}
+                            public void accept(int number) {}
+                            public int value() { System.gc(); return 42; }
+                            public static void main(String[] args) throws Exception {
+                                Class<?> type = Lookup.class;
+                                System.out.println(type.getInterfaces()[0] == I.class);
+                                System.out.println(type.getMethod("accept", int.class).getParameterTypes()[0] == int.class);
+                                System.out.println(int[].class.getComponentType() == int.class);
+                                Class<?>[] missing = {null};
+                                try { type.getMethod("accept", missing); }
+                                catch (NoSuchMethodException expected) { System.out.println("missing method"); }
+                                try { type.getConstructor(missing); }
+                                catch (NoSuchMethodException expected) { System.out.println("missing constructor"); }
+                                Object target = type.getConstructor((Class<?>[]) null).newInstance((Object[]) null);
+                                System.out.println(type.getMethod("value", (Class<?>[]) null).invoke(target, (Object[]) null));
+                            }
+                        }
+                        """,
+                25,
+                builder -> builder.reflectClass("Lookup"));
+    }
+
+    @Test
     void primitiveConversionsAndInvocationFailures() throws Exception {
         compare(
                 "ReflectionEdges",
