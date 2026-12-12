@@ -37,7 +37,8 @@ class StaticTableArrayViewsTest {
         var generated = builder.generate();
         String cpp = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(),
                 "StaticTableArrayViews$Reentrant").get("read");
-        assertTrue(cpp.contains("PrimitiveArrayView<std::int32_t> TABLE_elements"), cpp);
+        assertTrue(cpp.contains("PrimitiveArrayView<std::int32_t, true> TABLE_elements"), cpp);
+        assertTrue(cpp.contains("TABLE_elements.get(offset)"), cpp);
         assertFalse(cpp.contains("TABLE_elements.get_unchecked("), cpp);
         var result = builder.compile(generated);
         assertEquals(expected, ProcessHarness.run(temporary, List.of(result.executable().toString()),
