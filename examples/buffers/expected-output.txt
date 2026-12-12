@@ -1,0 +1,4 @@
+Packet version 1
+Last distance 8646
+Distance checksum 383306
+View position 0

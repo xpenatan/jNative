@@ -48,7 +48,7 @@ Serve the files in `build/native/web/release` over HTTPS (or localhost) with the
 Point `decode --symbols` at that store for reports from the published build.
 
 Run `:examples:diagnostics:verify_web` to check browser downloads, reloads and CLI
-decoding, and to compare the other six examples against their expected output.
+decoding, and to compare all other examples against their expected output.
 It defaults to Chrome and accepts a Chrome or Firefox
 executable path via `-PwebTestBrowser`.
 

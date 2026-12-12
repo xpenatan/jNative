@@ -5,7 +5,7 @@ without a JVM. It includes garbage collection, threading, basic reflection and
 C/C++ native interop.
 
 The [project-owned comparison suite](tests/conformance/README.md) compares jNative
-with GraalVM Native Image and standalone C++ on 172 cases. Run
+with GraalVM Native Image and standalone C++ on 192 cases. Run
 `./gradlew :tests:conformance:listComparisonCases` to see each Java source,
 C++ counterpart, operation and input size. The timed runner uses Windows and MSVC.
 
@@ -50,7 +50,7 @@ The task builds the WebAssembly application, serves it on an available localhost
 port, and opens it in your browser. Press Ctrl+C to stop the server. On Linux or
 macOS, use `./gradlew`.
 
-Use the same command with `hello-world`, `native-interop`, `native-callbacks`,
+Use the same command with `hello-world`, `buffers`, `native-interop`, `native-callbacks`,
 `reflection`, `portability`, `substitution`, or `diagnostics`. Use `build_web` to build the
 files without starting the server. The HTML, JavaScript, and Wasm files are in
 `examples/<example>/build/native/web/debug/`. Add `-PnativeBuildType=RELEASE`
@@ -62,7 +62,11 @@ See the [diagnostics example](examples/diagnostics/README.md).
 
 ## Run native examples on desktop, iOS and Android
 
-All seven examples have the following Gradle tasks. Replace `reflection` with the example name.
+The [buffers example](examples/buffers/src/main/java/com/github/xpenatan/jnative/examples/buffers/BufferExample.java)
+computes cumulative distances and writes them to a direct float view after a
+one-byte header. It checks the data and view position on each platform.
+
+All eight examples have the following Gradle tasks. Replace `reflection` with the example name.
 
 | Target | Build | Run or verify |
 | --- | --- | --- |
@@ -91,7 +95,7 @@ iPhoneOS SDK to produce a device library. An app can include the generated proje
 integration. [Host CMake project](examples/portability/src/host/CMakeLists.txt)
 
 Run `./gradlew verify_macos`, `./gradlew verify_ios_simulator` or `./gradlew verify_android`
-to check all seven examples on that target. Add `-PnativeBuildType=RELEASE` for an optimized build.
+to check all eight examples on that target. Add `-PnativeBuildType=RELEASE` for an optimized build.
 In the Java build API, select `NativePlatform.MACOS`, `IOS`, `IOS_SIMULATOR` or `ANDROID`
 with `NativeBuilder.platform(...)`. The CLI accepts the same targets as `--platform macos`,
 `ios`, `ios-simulator` or `android`.
@@ -99,7 +103,7 @@ with `NativeBuilder.platform(...)`. The CLI accepts the same targets as `--platf
 ## Example validation
 
 The [Platform examples workflow](.github/workflows/workflow_examples.yml) builds
-Release and runs all seven examples on Windows, Linux, macOS, iOS Simulator, an
+Release and runs all eight examples on Windows, Linux, macOS, iOS Simulator, an
 Android emulator and Chrome. It also compiles every example for Android ARM64
 and iPhoneOS ARM64 and links the iPhoneOS portability host. Each runnable target
 checks the example output and exports and decodes main- and worker-thread crashes.

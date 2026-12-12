@@ -20,7 +20,7 @@ tasks.named<JavaExec>("build_web") {
 
 tasks.register<JavaExec>("verify_web") {
     group = "verification"
-    description = "Run all seven examples in a browser and decode exported diagnostics reports."
+    description = "Run all examples in a browser and decode exported diagnostics reports."
     dependsOn("build_web")
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("com.github.xpenatan.jnative.examples.VerifyWeb")
@@ -37,6 +37,7 @@ tasks.register<JavaExec>("verify_web") {
             exampleProject.file("expected-output.txt"))
     }
     example("hello-world")
+    example("buffers")
     example("native-interop")
     example("native-callbacks")
     example("reflection")
