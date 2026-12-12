@@ -59,6 +59,9 @@ final class CallTargets {
     }
 
     private Optional<MethodId> unique(MethodId call) {
+        // Runtime receivers such as String also implement interfaces. Their bridges
+        // are dispatched separately and never appear in instantiatedClasses().
+        if(!program.bindings().interfaceImplementations(call).isEmpty()) return Optional.empty();
         MethodId found = null;
         for(String type : program.instantiatedClasses()) {
             if(!subtype(type, call.owner())) continue;

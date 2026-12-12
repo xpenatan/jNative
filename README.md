@@ -104,8 +104,9 @@ Android emulator and Chrome. It also compiles every example for Android ARM64
 and iPhoneOS ARM64 and links the iPhoneOS portability host. Each runnable target
 checks the example output and exports and decodes main- and worker-thread crashes.
 The desktop jobs also run library tests, Debug and Release C++ runtime contracts
-and a focused JVM comparison covering reflection, garbage collection, threads,
-arrays and buffers. A manual release must pass the entire platform workflow for
+and focused JVM comparisons covering reflection, garbage collection, threads,
+arrays and buffers. The native library tests exercise generated code in both
+C++11 portable mode and C++17. A manual release must pass the entire platform workflow for
 the release commit before staging or publishing. The two mobile ARM64 builds do
 not exercise physical devices.
 

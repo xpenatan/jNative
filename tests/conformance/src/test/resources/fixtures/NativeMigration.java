@@ -68,6 +68,9 @@ public class NativeMigration {
         values.clear(); check(values.isEmpty());
         System.out.println("collections-ok");
     }
+    static <T> int compare(Comparable<T> left, T right) {
+        return left.compareTo(right);
+    }
     static void arrays() {
         int[] ints = {5, -1, 3, 3, 0}; Arrays.sort(ints);
         check(Arrays.equals(ints, new int[]{-1, 0, 3, 3, 5}));
@@ -78,6 +81,8 @@ public class NativeMigration {
         Arrays.sort(words, (a, b) -> { System.gc(); return a.compareTo(b); });
         check(Arrays.equals(words, new String[]{"a", "b", "b", "c"}));
         check(Arrays.binarySearch(words, "c") == 3);
+        check(Arrays.binarySearch(new Integer[]{1, 4, 9}, 4) == 1);
+        check(compare("a", "b") < 0 && compare(9, 4) > 0);
         System.out.println(Arrays.toString(new char[]{'a', '\u03a9'}));
         System.out.println(Arrays.toString(new float[]{Float.NaN, -0.0f, 1.25f}));
         check(Arrays.equals(Arrays.copyOfRange(new byte[]{1, 2}, 1, 4), new byte[]{2, 0, 0}));
