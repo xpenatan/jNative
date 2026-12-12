@@ -61,8 +61,8 @@ class LibraryProfileTest {
                         import java.util.function.*;
                         public class Report {
                             public static void main(String[] args) throws IOException {
-                                Path file = Path.of("report-Î©.txt");
-                                StringBuilder text = new StringBuilder("red\\nblue\\nred\\nðŸŒŽ\\n");
+                                Path file = Path.of("report-Ω.txt");
+                                StringBuilder text = new StringBuilder("red\\nblue\\nred\\n🌎\\n");
                                 CharSequence sequence = text;
                                 System.out.println(sequence.charAt(0));
                                 System.out.println(sequence.subSequence(0, 3));
@@ -81,10 +81,10 @@ class LibraryProfileTest {
                                 Function<String,String> format = word -> word + ":" + counts.get(word);
                                 System.out.println(format.apply("red"));
                                 System.out.println(format.apply("blue"));
-                                System.out.println(format.apply("ðŸŒŽ"));
+                                System.out.println(format.apply("🌎"));
                                 System.out.println(file.toAbsolutePath().getFileName().toString());
-                                System.out.println(Paths.get("unused", "..", "report-Î©.txt").normalize().equals(file));
-                                Files.writeString(file, "A\\0Î©ðŸŒŽ");
+                                System.out.println(Paths.get("unused", "..", "report-Ω.txt").normalize().equals(file));
+                                Files.writeString(file, "A\\0Ω🌎");
                                 System.out.println(Files.readString(file).length());
                                 System.out.println(Files.readAllBytes(file).length);
                                 Files.write(file, new byte[]{(byte)0xc0, (byte)0x80});
@@ -155,7 +155,7 @@ class LibraryProfileTest {
                                 IntFunction<Box> create = Box::new;
                                 Function<Box,Integer> read = Box::read;
                                 Function<String,String> concat = new String("bound")::concat;
-                                System.out.println(length.apply("ðŸŒŽ"));
+                                System.out.println(length.apply("🌎"));
                                 System.out.println(widen.apply(Integer.MAX_VALUE));
                                 System.out.println(read.apply(create.apply(42)));
                                 System.out.println(concat.apply("-method"));

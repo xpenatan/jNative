@@ -99,8 +99,8 @@ class DesktopLibraryTest {
                                 catch (NullPointerException expected) { System.out.println("null"); }
                                 System.out.println(Integer.parseInt("-2147483648"));
                                 System.out.println(Integer.parseInt("+7fffffff", 16));
-                                System.out.println(Integer.parseInt("Ù¡Ù¢Ù£"));
-                                System.out.println(Integer.parseInt("ï¼¦ï¼¦", 16));
+                                System.out.println(Integer.parseInt("\u0661\u0662\u0663"));
+                                System.out.println(Integer.parseInt("\uFF26\uFF26", 16));
                                 System.out.println(Character.digit(0x1D7D7, 10) + ":" + Character.digit('9', 8));
                                 Object identity = new Object();
                                 System.out.println(System.identityHashCode(null));

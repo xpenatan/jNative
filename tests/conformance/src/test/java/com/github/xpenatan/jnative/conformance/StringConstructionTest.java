@@ -58,8 +58,8 @@ class StringConstructionTest {
                         for (Locale locale : new Locale[] {Locale.ROOT, Locale.ENGLISH,
                                 new Locale("tr"), new Locale("az")}) {
                             for (String text : new String[] {"", "123", "already lower",
-                                    "ALREADY UPPER", "aBc I i", "StraÃŸe", "Ä°IÄ±i", "Ã©Î©",
-                                    "ðŸŒŽxðŸŒŽ", "\\uD800x\\uDC00", "\\uD801\\uDC00"}) {
+                                    "ALREADY UPPER", "aBc I i", "Straße", "İIıi", "éΩ",
+                                    "🌎x🌎", "\\uD800x\\uDC00", "\\uD801\\uDC00"}) {
                                 units(text.toLowerCase(locale));
                                 units(text.toUpperCase(locale));
                             }

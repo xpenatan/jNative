@@ -94,7 +94,7 @@ class ManagedLanguageTest {
                                 } finally { System.out.println("finally"); }
                                 try { int bad = Broken.value; } catch (ExceptionInInitializerError e) { System.out.println("first failure"); }
                                 try { int bad = Broken.value; } catch (NoClassDefFoundError e) { System.out.println("later failure"); }
-                                String unicode = "AðŸŒŽÎ©";
+                                String unicode = "A🌎Ω";
                                 System.out.println(unicode.length());
                                 System.out.println(unicode.charAt(3));
                                 System.out.println(unicode.equals(new String(unicode)));

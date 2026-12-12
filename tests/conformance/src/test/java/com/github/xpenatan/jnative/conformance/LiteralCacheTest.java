@@ -84,7 +84,7 @@ class LiteralCacheTest {
                                 System.out.println(First.constant == Second.text());
                                 System.out.println(First.zero() == Second.zero());
                                 System.out.println(First.surrogate() == Second.surrogate());
-                                for (String value : new String[]{First.zero(), First.surrogate(), "ðŸŒŽ"}) {
+                                for (String value : new String[]{First.zero(), First.surrogate(), "🌎"}) {
                                     System.out.println(value.length());
                                     for (int i = 0; i < value.length(); i++) System.out.println((int) value.charAt(i));
                                 }

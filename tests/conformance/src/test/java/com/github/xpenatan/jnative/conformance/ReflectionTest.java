@@ -174,7 +174,7 @@ class ReflectionTest {
                             public static void main(String[] args) throws Exception {
                                 Class<?> type = Class.forName("ReflectApp$Player");
                                 Constructor<?> constructor = type.getConstructor(String.class, int.class);
-                                Object player = constructor.newInstance("Ada ðŸŒŽ", (byte)100);
+                                Object player = constructor.newInstance("Ada 🌎", (byte)100);
                                 Field health = type.getField("health");
                                 System.out.println(health.getInt(player));
                                 health.set(player, Short.valueOf((short)80));

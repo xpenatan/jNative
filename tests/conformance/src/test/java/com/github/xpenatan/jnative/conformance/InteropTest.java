@@ -87,7 +87,7 @@ class InteropTest {
                             @NativeImport("drain_callbacks")
                             static boolean shutdown() { return true; }
                             public static void main(String[] args) throws InterruptedException {
-                                String text = new String("A\\0Î©ðŸŒŽ");
+                                String text = new String("A\\0Ω🌎");
                                 System.out.println(roundtrip(text).equals(text));
                                 store(text);
                                 text = null;

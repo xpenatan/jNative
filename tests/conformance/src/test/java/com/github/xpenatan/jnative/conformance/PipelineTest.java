@@ -39,7 +39,7 @@ class PipelineTest {
                                 switch (key) { case -5: return 10; case 1: return 20; case 25: return 30; default: return 40; }
                             }
                             public static void main(String[] args) {
-                                System.out.println("Hello native ðŸŒŽ");
+                                System.out.println("Hello native 🌎");
                                 System.out.println(sum(100));
                                 System.out.println(add(Integer.MAX_VALUE, 1));
                                 System.out.println(multiply(Long.MAX_VALUE, 2));
