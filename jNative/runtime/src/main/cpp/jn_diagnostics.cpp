@@ -2,6 +2,7 @@
 #include "jn_crash_protocol.hpp"
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <cstdlib>
 #include <exception>
 #include <algorithm>
@@ -52,7 +53,13 @@ struct CachedModule { std::shared_ptr<const Module> module; std::uint64_t modifi
 std::map<std::uintptr_t,CachedModule> modules;
 std::atomic<unsigned> sessions{0};
 std::atomic<unsigned long long> report_sequence{0};
-thread_local std::string thread_name="native";
+// Keep TLS trivially destructible. MinGW's thread-exit callbacks can run
+// after the storage backing a dynamically initialized TLS string is gone.
+struct ThreadName {
+    char bytes[256];
+    std::size_t length;
+};
+thread_local ThreadName diagnostic_name = {"native", 6};
 const char* capability="off";
 std::terminate_handler previous_terminate=nullptr;
 bool handlers_installed=false;
@@ -287,23 +294,25 @@ const char* diagnostics_build_id() noexcept {return JNATIVE_BUILD_ID;}
 const char* diagnostics_capability() noexcept {return capability;}
 void diagnostics_thread_name(const std::string& name) noexcept {
     try {
-        thread_name=name.substr(0,256);
+        const auto length = (std::min)(name.size(), sizeof(diagnostic_name.bytes));
+        std::memcpy(diagnostic_name.bytes, name.data(), length);
+        diagnostic_name.length = length;
 #ifdef _WIN32
         using SetName=HRESULT(WINAPI*)(HANDLE,PCWSTR);
         auto set=reinterpret_cast<SetName>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"),"SetThreadDescription"));
         if(set) {
-            int size=MultiByteToWideChar(CP_UTF8,0,thread_name.data(),int(thread_name.size()),nullptr,0);
+            int size=MultiByteToWideChar(CP_UTF8,0,name.data(),int(length),nullptr,0);
             std::wstring wide(size,L'\0');
-            if(size>0)MultiByteToWideChar(CP_UTF8,0,thread_name.data(),int(thread_name.size()),&wide[0],size);
+            if(size>0)MultiByteToWideChar(CP_UTF8,0,name.data(),int(length),&wide[0],size);
             set(GetCurrentThread(),wide.c_str());
         }
 #elif defined(__APPLE__)
-        pthread_setname_np(thread_name.substr(0,63).c_str());
+        pthread_setname_np(name.substr(0,63).c_str());
 #else
-        pthread_setname_np(pthread_self(),thread_name.substr(0,15).c_str());
+        pthread_setname_np(pthread_self(),name.substr(0,15).c_str());
 #endif
 #ifndef _WIN32
-        auto escaped = diagnostics::quote(thread_name);
+        auto escaped = diagnostics::quote(name.substr(0, length));
         auto next = 1 - current_name;
         if(escaped.size() < sizeof(escaped_thread_names[next])) {
             std::strcpy(escaped_thread_names[next], escaped.c_str());
@@ -317,7 +326,8 @@ NativeTrace capture_native_trace() noexcept {
     NativeTrace trace;
 #if JNATIVE_NATIVE_TRACES
     try {
-        trace.thread=thread_id();trace.thread_name=thread_name;
+        trace.thread = thread_id();
+        trace.thread_name.assign(diagnostic_name.bytes, diagnostic_name.length);
         void* frames[66]{};
 #ifdef _WIN32
         auto count=static_cast<int>(RtlCaptureStackBackTrace(1,65,frames,nullptr));
