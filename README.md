@@ -5,10 +5,29 @@ without a JVM. It includes garbage collection, threading, basic reflection and
 C/C++ native interop.
 
 The [project-owned comparison suite](tests/conformance/README.md) compares jNative
-with GraalVM Native Image and standalone C++ using repository-owned workloads.
+with GraalVM Native Image and standalone C++ on 172 cases. Run
+`./gradlew :tests:conformance:listComparisonCases` to see each Java source,
+C++ counterpart, operation and input size. The timed runner uses Windows and MSVC.
 
 The [substitution API](docs/substitutions.md) lets providers replace complete
 classes or exact methods while application bytecode keeps its original imports.
+
+## Runtime and generated code
+
+The compiler starts from the entry point and follows reachable bytecode. Register
+classes accessed by name and members used through reflection in the build, as in
+the [reflection example](examples/reflection/src/main/java/com/github/xpenatan/jnative/examples/reflection/BuildReflection.java).
+The public reflection API requires retained metadata and accessors. Reflective
+writes to final fields and general runtime class loading are outside this profile.
+
+Run `./gradlew :examples:portability:generate_native` and inspect the class
+implementations in `examples/portability/build/native/src/classes/`.
+`src/source-readability.tsv` identifies the methods emitted with structured C++
+and the reasons for any lower-level control flow. The
+[runtime](jNative/runtime/README.md) supplies Java exceptions, synchronization
+and garbage collection. Generated loops keep live references rooted and poll
+for collection. Array operations retain checks unless the compiler can establish
+safe ranges.
 
 ## Maven snapshots
 
@@ -41,12 +60,13 @@ The diagnostics page lets you crash the main or render thread and download the
 saved report. Its private build archive resolves the fault to a C++ source line.
 See the [diagnostics example](examples/diagnostics/README.md).
 
-## Run native examples on macOS, iOS and Android
+## Run native examples on desktop, iOS and Android
 
 All seven examples have the following Gradle tasks. Replace `reflection` with the example name.
 
 | Target | Build | Run or verify |
 | --- | --- | --- |
+| Windows or Linux | `:examples:reflection:build_native` | `:examples:reflection:verify_host` |
 | macOS | `:examples:reflection:build_macos` | `:examples:reflection:run_macos`, `:examples:reflection:verify_macos` |
 | iOS Simulator | `:examples:reflection:build_ios_simulator` | `:examples:reflection:run_ios_simulator`, `:examples:reflection:verify_ios_simulator` |
 | iPhone or iPad | `:examples:reflection:build_ios` | Link the ARM64 static library into a signed iOS host app |
@@ -83,7 +103,22 @@ Release and runs all seven examples on Windows, Linux, macOS, iOS Simulator, an
 Android emulator and Chrome. It also compiles every example for Android ARM64
 and iPhoneOS ARM64 and links the iPhoneOS portability host. Each runnable target
 checks the example output and exports and decodes main- and worker-thread crashes.
-Run `verify_host` to repeat the desktop checks locally or
-`:examples:diagnostics:verify_web` to repeat the browser checks.
+The desktop jobs also run library tests, Debug and Release C++ runtime contracts
+and a focused JVM comparison covering reflection, garbage collection, threads,
+arrays and buffers. A manual release must pass the entire platform workflow for
+the release commit before staging or publishing. The two mobile ARM64 builds do
+not exercise physical devices.
+
+Run the desktop checks locally from the repository root. On Windows use
+`gradlew.bat` in place of `./gradlew`. On macOS use `verify_macos` in place of
+`verify_host`.
+
+```text
+./gradlew verify_host checkLibrary :tests:conformance:platformTest -PnativeBuildType=RELEASE
+```
+
+Run `:examples:diagnostics:verify_web` for the browser checks. The full
+`:tests:conformance:test` task has additional compiler and runtime tests
+and compiles many native executables.
 
 Licensed under the [Apache License 2.0](LICENSE).

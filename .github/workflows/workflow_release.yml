@@ -17,8 +17,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  platforms:
+    name: Verify release platforms
+    uses: ./.github/workflows/workflow_examples.yml
+
   release:
     name: Build and Publish Release
+    needs: platforms
     uses: ./.github/workflows/workflow_build_and_upload.yml
     with:
       isRelease: true

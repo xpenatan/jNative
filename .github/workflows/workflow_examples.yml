@@ -1,6 +1,6 @@
 name: Platform examples
 
-on: [push, pull_request, workflow_dispatch]
+on: [push, pull_request, workflow_dispatch, workflow_call]
 
 permissions:
   contents: read
@@ -21,15 +21,15 @@ jobs:
           - name: Windows x64
             runner: windows-2022
             target: windows
-            command: .\gradlew.bat verify_host
+            command: .\gradlew.bat verify_host checkLibrary :tests:conformance:platformTest --parallel
           - name: Linux x64
             runner: ubuntu-24.04
             target: linux
-            command: bash ./gradlew verify_host
+            command: bash ./gradlew verify_host checkLibrary :tests:conformance:platformTest --parallel
           - name: macOS
             runner: macos-15
             target: macos
-            command: bash ./gradlew verify_macos
+            command: bash ./gradlew verify_macos checkLibrary :tests:conformance:platformTest --parallel
           - name: iOS Simulator
             runner: macos-15
             target: simulator
@@ -73,7 +73,7 @@ jobs:
           udid=$(xcrun simctl list devices available --json | jq -er 'first(.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone")) | .udid)')
           xcrun simctl bootstatus "$udid" -b
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
-      - name: Validate all examples
+      - name: Validate examples and applicable host tests
         if: matrix.target != 'android'
         run: ${{ matrix.command }} -PnativeBuildType=RELEASE --max-workers=2 --stacktrace
       - name: Enable Android emulator acceleration and select the NDK

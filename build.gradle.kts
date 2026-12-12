@@ -123,7 +123,9 @@ tasks.named("assemble") {
     )
 }
 
-tasks.named("check") {
+val checkLibrary = tasks.register("checkLibrary") {
+    group = "verification"
+    description = "Run the library unit tests and Debug and Release C++ runtime contracts."
     dependsOn(
         ":jNative:api:check",
         ":jNative:substitution:check",
@@ -131,6 +133,17 @@ tasks.named("check") {
         ":jNative:core:check",
         ":jNative:runtime:check",
         ":jNative:compiler:check",
+        ":jNative:backend:cpp:check",
+        ":jNative:toolchain:cmake:check",
+        ":jNative:classlib:check",
+        ":jNative:interop:check",
+        ":jNative:cli:check"
+    )
+}
+
+tasks.named("check") {
+    dependsOn(
+        checkLibrary,
         ":tests:conformance:check",
         ":examples:hello-world:check",
         ":examples:native-interop:check",

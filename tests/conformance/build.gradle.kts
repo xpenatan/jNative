@@ -368,7 +368,25 @@ tasks.register<JavaExec>("prepareLookupCppComparison") {
     )
 }
 
-tasks.test {
+tasks.register<Test>("platformTest") {
+    group = "verification"
+    description = "Exercise generated C++ and the comparison harness on the host platform."
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    filter {
+        includeTestsMatching("*ReflectionTest")
+        includeTestsMatching("*ConcurrencyTest")
+        includeTestsMatching("*MemoryOrderingTest")
+        includeTestsMatching("*HeapGrowthTest")
+        includeTestsMatching("*ScalarBuffersTest")
+        includeTestsMatching("*ArrayLengthViewsTest")
+        includeTestsMatching("*BenchmarkComparisonTest")
+        includeTestsMatching("*BenchmarkCalibrationTest")
+        includeTestsMatching("*ComparisonReportTest")
+    }
+}
+
+tasks.withType<Test>().configureEach {
     val temporaryDirectory = layout.buildDirectory.dir("tmp")
     systemProperty("java.io.tmpdir", temporaryDirectory.get().asFile.absolutePath)
     systemProperty(
