@@ -35,8 +35,8 @@ class StaticTableArrayViewsTest {
                 .buildType(buildType).cmakeBuildArgs("--parallel", "2")
                 .timeout(Duration.ofMinutes(5));
         var generated = builder.generate();
-        String cpp = ProcessHarness.generatedClassSource(generated.request().generatedSourcesDirectory(),
-                "StaticTableArrayViews$Reentrant");
+        String cpp = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(),
+                "StaticTableArrayViews$Reentrant").get("read");
         assertTrue(cpp.contains("PrimitiveArrayView<std::int32_t> TABLE_elements"), cpp);
         assertFalse(cpp.contains("TABLE_elements.get_unchecked("), cpp);
         var result = builder.compile(generated);

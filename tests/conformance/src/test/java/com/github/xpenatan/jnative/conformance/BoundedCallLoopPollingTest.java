@@ -9,7 +9,6 @@ import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -35,44 +34,35 @@ class BoundedCallLoopPollingTest {
                 .mainClass("BoundedCallLoopPolling").buildRoot(temporary.resolve("out"))
                 .buildType(buildType).cmakeBuildArgs("--parallel", "2").timeout(Duration.ofMinutes(5));
         var generated = builder.generate();
-        String cpp = ProcessHarness.generatedClassSource(generated.request().generatedSourcesDirectory(),
+        var methods = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(),
                 "BoundedCallLoopPolling");
         for(String name : List.of("staticLoop", "finalLoop", "virtualLoop", "aliasMutation", "finalMutation", "rowReplacement", "rowRead", "maskedIndex", "guardEffects")) {
-            String body = body(cpp, name);
+            String body = methods.get(name);
             assertTrue(body.contains("++ & 63u"), body);
             assertTrue(body.contains("get_unchecked(") || body.contains("set_unchecked("), body);
             assertTrue(body.contains("chunk_end"), body);
         }
         for(String name : List.of("effectLoop", "dividingLoop", "volatileLoop", "mutableReplacement", "unknownIndex", "changedLimit")) {
-            String body = body(cpp, name);
+            String body = methods.get(name);
             assertTrue(body.contains("++ & 63u"), body);
             assertFalse(body.contains("get_unchecked("), body);
             assertFalse(body.contains("chunk_end"), body);
         }
-        assertFalse(body(cpp, "foreignLoop").contains("poll_budget"));
-        String volatileLoop = body(cpp, "volatileLoop");
+        assertFalse(methods.get("foreignLoop").contains("poll_budget"));
+        String volatileLoop = methods.get("volatileLoop");
         // Lazy loop roots can lower the initial test separately and use do/while.
         // In either spelling, the first volatile load must remain inside the loop.
         int loopStart = volatileLoop.indexOf("do {");
         if (loopStart < 0) loopStart = volatileLoop.indexOf("while (");
         assertTrue(loopStart >= 0, volatileLoop);
         assertTrue(volatileLoop.indexOf("changing.get()") > loopStart, volatileLoop);
-        String rows = body(cpp, "rowReplacement");
+        String rows = methods.get("rowReplacement");
         assertTrue(rows.contains("rows_elements.get_unchecked("), rows);
         assertTrue(rows.contains("::jnative::array_get<"), rows);
-        String mutate = body(cpp, "mutate");
+        String mutate = methods.get("mutate");
         assertFalse(mutate.contains("set_unchecked("), mutate);
         var compiled = builder.compile(generated);
         assertEquals(expected, ProcessHarness.run(temporary, List.of(compiled.executable().toString()),
                 Duration.ofSeconds(120), Map.of("JNATIVE_GC_INTERVAL", "1")));
-    }
-
-    private static String body(String cpp, String name) {
-        var declaration = Pattern.compile("(?m)^\\S[^\\n]* BoundedCallLoopPolling::"
-                + Pattern.quote(name) + "\\(").matcher(cpp);
-        assertTrue(declaration.find(), name);
-        int end = cpp.indexOf("\n}", declaration.end());
-        assertTrue(end > declaration.start(), name);
-        return cpp.substring(declaration.start(), end);
     }
 }

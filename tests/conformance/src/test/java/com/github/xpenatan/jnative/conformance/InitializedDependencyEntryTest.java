@@ -109,7 +109,7 @@ class InitializedDependencyEntryTest {
 
         var builder = ProcessHarness.behavioralBuilder().classpath(classes).mainClass("WarmCalls")
                 .buildRoot(temporary.resolve("out")).buildType(buildType);
-        if(sharedBodies) builder.stackTraces(StackTraceMode.NONE).javaSourceLocations(false);
+        builder.stackTraces(sharedBodies ? StackTraceMode.NONE : StackTraceMode.JAVA).javaSourceLocations(false);
         var generation = builder.generate();
         Path generated = generation.request().generatedSourcesDirectory();
         String kernel = ProcessHarness.generatedClassSource(generated, "WarmCalls$Kernel");

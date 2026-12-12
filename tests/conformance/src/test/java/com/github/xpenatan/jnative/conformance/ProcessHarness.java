@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -34,6 +35,34 @@ final class ProcessHarness {
                 return Files.readString(generated.resolve((String)entry.get("cppFile")));
         }
         throw new AssertionError("Missing generated class source: " + owner);
+    }
+
+    /** Resolve the implementation even when the .cpp entry delegates to an inline header. */
+    static Map<String, String> generatedMethodBodies(Path generated, String owner) throws IOException {
+        var report = Json.object(Json.read(Files.readString(generated.resolve("source-map.json"))));
+        var names = new HashMap<String, String>();
+        var bodies = new HashMap<String, String>();
+        for (String section : List.of("classes", "inlineClasses")) {
+            for (Object value : Json.array(report.get(section))) {
+                var type = Json.object(value);
+                if (!owner.replace('/', '.').equals(type.get("javaClass"))) continue;
+                var lines = Files.readAllLines(generated.resolve((String) type.get("cppFile")));
+                for (Object entry : Json.array(type.get("methods"))) {
+                    var method = Json.object(entry);
+                    if (!method.containsKey("cppLineStart") || "initialized".equals(method.get("entry"))) continue;
+                    String signature = (String) method.get("javaMethod");
+                    if (section.equals("classes")) names.put(signature, (String) method.get("cppMethod"));
+                    else if (!"implementation".equals(method.get("entry"))) continue;
+                    String name = names.get(signature);
+                    if (name == null) throw new AssertionError("Missing C++ entry for " + signature);
+                    int start = ((Number) method.get("cppLineStart")).intValue() - 1;
+                    int end = ((Number) method.get("cppLineEnd")).intValue();
+                    bodies.put(name, String.join("\n", lines.subList(start, end)));
+                }
+            }
+        }
+        if (bodies.isEmpty()) throw new AssertionError("Missing generated methods for " + owner);
+        return Map.copyOf(bodies);
     }
 
     static NativeBuilder behavioralBuilder() {

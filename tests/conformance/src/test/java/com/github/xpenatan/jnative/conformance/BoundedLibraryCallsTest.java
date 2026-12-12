@@ -154,28 +154,28 @@ class BoundedLibraryCallsTest {
                         .buildRoot(temporary.resolve("out"))
                         .buildType(buildType);
         var generation = builder.generate();
-        String cpp =
-                Files.readString(
-                        generation
-                                .request()
-                                .generatedSourcesDirectory()
-                                .resolve("classes/LibraryLeaves.cpp"));
+        var methods = ProcessHarness.generatedMethodBodies(generation.request().generatedSourcesDirectory(), "LibraryLeaves");
         for(String name : List.of("text", "identity", "small", "small32", "small33", "small64", "references")) {
-            String body = body(cpp, name);
+            String body = methods.get(name);
             assertFalse(body.contains("gc_roots"), body);
             assertFalse(body.contains("safepoint"), body);
         }
         for(String name : List.of("merged", "mergedOther", "variable", "large65", "evaluated", "overlap", "variableReferences", "catchText")) {
-            assertTrue(body(cpp, name).contains("gc_roots"), body(cpp, name));
+            String body = methods.get(name);
+            assertTrue(body.contains("gc_roots")
+                    || body.contains("RootAddressFrame<") && body.contains("::jnative::safepoint()"), body);
         }
         for(String name : List.of("variable", "evaluated", "overlap")) {
-            assertTrue(body(cpp, name).contains("<= 64"), body(cpp, name));
-            assertTrue(body(cpp, name).contains(" ? ::jnative::bounded_primitive_array_copy<std::int32_t>("), body(cpp, name));
+            String body = methods.get(name);
+            int guard = body.indexOf(" <= 64)");
+            int direct = body.indexOf("::jnative::bounded_primitive_array_copy<std::int32_t>(");
+            int slow = body.indexOf("::platform_System_arraycopy_");
+            assertTrue(guard >= 0 && direct > guard && slow > direct, body);
         }
         for(String name : List.of("merged", "mergedOther", "variableReferences")) {
-            assertTrue(body(cpp, name).contains("<= 64"), body(cpp, name));
-            assertTrue(body(cpp, name).contains(" ? ::jnative::platform_System_arraycopy_7b15f0890b("), body(cpp, name));
-            assertFalse(body(cpp, name).contains("bounded_primitive_array_copy"), body(cpp, name));
+            assertTrue(methods.get(name).contains("<= 64"), methods.get(name));
+            assertTrue(methods.get(name).contains(" ? ::jnative::platform_System_arraycopy_7b15f0890b("), methods.get(name));
+            assertFalse(methods.get(name).contains("bounded_primitive_array_copy"), methods.get(name));
         }
         var result = builder.compile(generation);
         assertEquals(
@@ -185,15 +185,5 @@ class BoundedLibraryCallsTest {
                         List.of(result.executable().toString()),
                         Duration.ofSeconds(60),
                         Map.of("JNATIVE_GC_INTERVAL", "1")));
-    }
-
-    private static String body(String cpp, String method) {
-        String type =
-                List.of("text", "identity", "catchText").contains(method) ? "std::int32_t" : "void";
-        int start = cpp.indexOf("\n" + type + " LibraryLeaves::" + method + "(");
-        assertTrue(start >= 0, method);
-        int end = cpp.indexOf("\n}", start);
-        assertTrue(end > start, method);
-        return cpp.substring(start, end);
     }
 }

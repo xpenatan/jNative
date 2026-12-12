@@ -120,10 +120,10 @@ class ArraySnapshotsTest {
                                 .generatedSourcesDirectory()
                                 .resolve("classes/ArraySnapshots.cpp"));
         String sum = body(cpp, "sum");
-        assertTrue(sum.contains("::jnative::PrimitiveArrayView<float>"), sum);
+        assertTrue(sum.contains("::jnative::PrimitiveArrayView<float, true>"), sum);
         assertFalse(sum.contains("::jnative::array_get<float>"), sum);
         String stacked = body(cpp, "stacked");
-        assertTrue(stacked.contains("::jnative::PrimitiveArrayView<float>"), stacked);
+        assertTrue(stacked.contains("::jnative::PrimitiveArrayView<float, true>"), stacked);
         assertFalse(stacked.contains("::jnative::array_get<float>"), stacked);
         var compiled = builder.compile(generated);
         assertEquals(

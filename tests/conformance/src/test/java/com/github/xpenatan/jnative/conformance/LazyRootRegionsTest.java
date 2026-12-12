@@ -3,6 +3,7 @@ package com.github.xpenatan.jnative.conformance;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.github.xpenatan.jnative.BuildType;
+import com.github.xpenatan.jnative.StackTraceMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -30,7 +31,9 @@ class LazyRootRegionsTest {
         var expected = ProcessHarness.run(temporary,
                 List.of(ProcessHarness.java(), "-cp", classes.toString(), "LazyRootRegions"), Duration.ofSeconds(60));
         assertEquals(0, expected.exitCode(), expected.text());
+        // The test injects collections into the class files. Keep the bodies there.
         var builder = ProcessHarness.behavioralBuilder().classpath(classes).mainClass("LazyRootRegions")
+                .stackTraces(StackTraceMode.JAVA).javaSourceLocations(false)
                 .buildRoot(temporary.resolve("out")).buildType(buildType)
                 .cmakeBuildArgs("--parallel", "2").timeout(Duration.ofMinutes(5));
         var generated = builder.generate();

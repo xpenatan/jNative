@@ -124,18 +124,10 @@ class PrimitiveArrayParametersTest {
                         .buildRoot(temporary.resolve("out"))
                         .buildType(buildType);
         var generated = builder.generate();
-        String cpp =
-                Files.readString(
-                        generated
-                                .request()
-                                .generatedSourcesDirectory()
-                                .resolve("classes/ArrayParameters.cpp"));
-        String optional = cpp.substring(cpp.indexOf("\nstd::int32_t ArrayParameters::optional("));
-        optional = optional.substring(0, optional.indexOf("\n}"));
-        assertTrue(optional.contains("PrimitiveArrayView<std::int32_t>"), optional);
-        String reassigned =
-                cpp.substring(cpp.indexOf("\nstd::int32_t ArrayParameters::reassigned("));
-        reassigned = reassigned.substring(0, reassigned.indexOf("\n}"));
+        var methods = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(), "ArrayParameters");
+        String optional = methods.get("optional");
+        assertTrue(optional.contains("PrimitiveArrayView<std::int32_t, true>"), optional);
+        String reassigned = methods.get("reassigned");
         assertFalse(reassigned.contains("values_elements"), reassigned);
         var compiled = builder.compile(generated);
         assertEquals(

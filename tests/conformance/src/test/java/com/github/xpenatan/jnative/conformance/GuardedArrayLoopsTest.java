@@ -182,25 +182,17 @@ class GuardedArrayLoopsTest {
                         .buildRoot(temporary.resolve("out"))
                         .buildType(buildType);
         var generated = builder.generate();
-        String code =
-                Files.readString(
-                        generated
-                                .request()
-                                .generatedSourcesDirectory()
-                                .resolve("classes/Ranges.cpp"));
-        String interleave = code.substring(code.indexOf("void Ranges::interleave("));
-        interleave = interleave.substring(0, interleave.indexOf("\n}\n") + 3);
+        var methods = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(), "Ranges");
+        String interleave = methods.get("interleave");
         assertTrue(interleave.contains(".covers("), interleave);
         assertTrue(interleave.contains(".get_unchecked("), interleave);
         assertTrue(interleave.contains(".set_unchecked("), interleave);
         assertTrue(interleave.contains("} else {"), interleave);
-        String branching = code.substring(code.indexOf("void Ranges::branching("));
-        branching = branching.substring(0, branching.indexOf("\n}\n") + 3);
+        String branching = methods.get("branching");
         assertTrue(branching.contains("source_elements.get_unchecked("), branching);
         assertTrue(branching.contains("target_elements.set_unchecked("), branching);
         assertTrue(branching.contains("occupied_elements.set("), branching);
-        String divergent = code.substring(code.indexOf("void Ranges::divergentIndex("));
-        divergent = divergent.substring(0, divergent.indexOf("\n}\n") + 3);
+        String divergent = methods.get("divergentIndex");
         assertTrue(divergent.contains("target_elements.set("), divergent);
         assertTrue(!divergent.contains("target_elements.set_unchecked("), divergent);
         var compiled = builder.compile(generated);

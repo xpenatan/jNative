@@ -145,7 +145,7 @@ class ArrayReadReuseTest {
     }
 
     private static long scalarLoads(String text) {
-        return Pattern.compile("::jnative::array_get<|values_elements\\.get\\(")
+        return Pattern.compile("::jnative::(?:confined_)?array_get<|values_elements\\.get\\(")
                 .matcher(text)
                 .results()
                 .count();

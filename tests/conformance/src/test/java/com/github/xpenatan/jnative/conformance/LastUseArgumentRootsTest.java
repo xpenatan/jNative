@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.objectweb.asm.Opcodes.*;
 
 import com.github.xpenatan.jnative.BuildType;
+import com.github.xpenatan.jnative.StackTraceMode;
 import com.github.xpenatan.jnative.internal.Json;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,7 +39,9 @@ class LastUseArgumentRootsTest {
                 List.of(ProcessHarness.java(), "-cp", classes.toString(), "LastUseArgumentRoots"),
                 Duration.ofSeconds(90));
         assertEquals(0, expected.exitCode(), expected.text());
+        // Inspect the public and initialized entries in the same translation unit.
         var builder = ProcessHarness.behavioralBuilder().classpath(classes).mainClass("LastUseArgumentRoots")
+                .stackTraces(StackTraceMode.JAVA).javaSourceLocations(false)
                 .buildRoot(temporary.resolve("out")).buildType(buildType)
                 .cmakeBuildArgs("--parallel", "2").timeout(Duration.ofMinutes(5));
         var generated = builder.generate();

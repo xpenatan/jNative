@@ -177,23 +177,13 @@ class PrimitiveArrayLoopsTest {
                         .buildRoot(temporary.resolve("out"))
                         .buildType(buildType);
         var generation = builder.generate();
-        String generated =
-                Files.readString(
-                        generation
-                                .request()
-                                .generatedSourcesDirectory()
-                                .resolve("classes/ArrayLoops.cpp"));
-        assertTrue(generated.contains("PrimitiveArrayView<float>"), generated);
-        String interleave =
-                generated.substring(generated.indexOf("\nvoid ArrayLoops::interleave("));
-        interleave = interleave.substring(0, interleave.indexOf("\n}"));
+        var methods = ProcessHarness.generatedMethodBodies(generation.request().generatedSourcesDirectory(), "ArrayLoops");
+        String interleave = methods.get("interleave");
+        assertTrue(interleave.contains("PrimitiveArrayView<float, true>"), interleave);
         assertTrue(interleave.contains("poll_budget"), interleave);
-        String spinning = generated.substring(generated.indexOf("\nvoid ArrayLoops::boundedSpin("));
-        spinning = spinning.substring(0, spinning.indexOf("\n}"));
+        String spinning = methods.get("boundedSpin");
         assertTrue(spinning.contains("poll_budget"), spinning);
-        String reassigned =
-                generated.substring(generated.indexOf("\nstd::int32_t ArrayLoops::reassigned("));
-        reassigned = reassigned.substring(0, reassigned.indexOf("\n}"));
+        String reassigned = methods.get("reassigned");
         assertFalse(reassigned.contains("first_elements"), reassigned);
         var compiled = builder.compile(generation);
         assertEquals(

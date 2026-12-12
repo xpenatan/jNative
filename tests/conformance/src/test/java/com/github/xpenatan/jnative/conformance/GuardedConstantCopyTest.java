@@ -95,18 +95,13 @@ class GuardedConstantCopyTest {
         var builder = ProcessHarness.behavioralBuilder().classpath(classes).mainClass("GuardedCopies")
                 .buildRoot(temporary.resolve("out")).buildType(buildType);
         var generation = builder.generate();
-        String cpp = ProcessHarness.generatedClassSource(generation.request().generatedSourcesDirectory(),
+        var methods = ProcessHarness.generatedMethodBodies(generation.request().generatedSourcesDirectory(),
                 "GuardedCopies$Batch");
-        int draw = cpp.indexOf("::draw(");
-        int end = cpp.indexOf("\n}", draw);
-        assertTrue(draw >= 0 && end > draw, cpp);
-        String body = cpp.substring(draw, end);
+        String body = methods.get("draw");
         assertTrue(body.contains(" == 20) {") && body.contains("bounded_primitive_array_copy<float, 20, 0>"), body);
         assertTrue(body.contains("bounded_primitive_array_copy<float>(") && body.contains("platform_System_arraycopy_"), body);
-        int conflicting = cpp.indexOf("::conflicting(");
-        int conflictingEnd = cpp.indexOf("\n}", conflicting);
-        assertTrue(conflicting >= 0 && conflictingEnd > conflicting, cpp);
-        assertFalse(cpp.substring(conflicting, conflictingEnd).contains("bounded_primitive_array_copy<float, "), cpp);
+        String conflicting = methods.get("conflicting");
+        assertFalse(conflicting.contains("bounded_primitive_array_copy<float, "), conflicting);
 
         var result = builder.compile(generation);
         assertEquals(expected, ProcessHarness.run(temporary,

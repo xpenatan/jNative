@@ -169,7 +169,11 @@ class InterfaceEffectsTest {
         namespace = api.indexOf("namespace InterfaceLeaves_Choice {");
         assertTrue(namespace >= 0, api);
         String collectingAdapter = body(api.substring(namespace), "choose(");
-        assertTrue(collectingAdapter.contains("LocalRoot"), collectingAdapter);
+        // The dispatch target owns the roots checked above. The adapter must
+        // pass both references through without introducing a second root frame.
+        assertTrue(collectingAdapter.contains("return ::generated::dispatch_j_InterfaceLeaves_Choice_choose_")
+                && collectingAdapter.contains("(receiver, arg0);"), collectingAdapter);
+        assertFalse(collectingAdapter.contains("LocalRoot") || collectingAdapter.contains("call_roots"), collectingAdapter);
         var compiled = builder.compile(generated);
         assertEquals(
                 expected,

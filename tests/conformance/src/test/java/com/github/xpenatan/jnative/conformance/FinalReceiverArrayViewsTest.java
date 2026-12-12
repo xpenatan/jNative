@@ -34,8 +34,9 @@ class FinalReceiverArrayViewsTest {
                 .mainClass("FinalReceiverArrayViews").buildRoot(temporary.resolve("out"))
                 .buildType(buildType).cmakeBuildArgs("--parallel", "2").timeout(Duration.ofMinutes(5));
         var generated = builder.generate();
-        String cpp = ProcessHarness.generatedClassSource(generated.request().generatedSourcesDirectory(),
+        var methods = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(),
                 "FinalReceiverArrayViews");
+        String cpp = String.join("\n", methods.values());
         assertTrue(cpp.contains("ReferenceArrayView rows_elements"), cpp);
         assertTrue(cpp.contains("input_elements.get_unchecked("), cpp);
         assertTrue(cpp.contains("rows_elements.get_unchecked("), cpp);

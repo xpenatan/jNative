@@ -231,13 +231,12 @@ class BorrowedArraysTest {
             assertFalse(ownership.contains("Borrowed$" + type + ".values"), ownership);
         String code = ProcessHarness.generatedClassSource(generatedSources, "Borrowed");
         assertTrue(code.contains("new_confined_array<float>"), code);
-        int directReaderStart = code.indexOf("std::int64_t Borrowed::directReader(");
-        String directReader = code.substring(directReaderStart, code.indexOf("\n}\n", directReaderStart));
+        var methods = ProcessHarness.generatedMethodBodies(generatedSources, "Borrowed");
+        String directReader = methods.get("directReader");
         assertTrue(directReader.contains("ConfinedArrayView<float>"), directReader);
-        int callbackStart = code.indexOf("std::int64_t Borrowed::staticReader(");
-        String callbackReader = code.substring(callbackStart, code.indexOf("\n}\n", callbackStart));
+        String callbackReader = methods.get("staticReader");
         assertFalse(callbackReader.contains("ConfinedArrayView<float>"), callbackReader);
-        String ordinary = ProcessHarness.generatedClassSource(generatedSources, "Borrowed$EscapedGetter");
+        String ordinary = ProcessHarness.generatedMethodBodies(generatedSources, "Borrowed$EscapedGetter").get("touch");
         assertTrue(ordinary.contains("PrimitiveArrayView<float, false>"), ordinary);
         var compiled = builder.compile(generated);
         assertEquals(expected, ProcessHarness.run(temporary, List.of(compiled.executable().toString()),

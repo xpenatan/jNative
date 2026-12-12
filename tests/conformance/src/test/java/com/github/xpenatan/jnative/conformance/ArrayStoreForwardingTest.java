@@ -112,12 +112,16 @@ class ArrayStoreForwardingTest {
         }
         for (String name : List.of("alias", "index", "locals", "reassign", "call", "nativeCopy", "reflected", "joined", "acquire"))
             assertTrue(body(cpp, name).contains("array_get<") || body(cpp, name).contains("_elements.get("), body(cpp, name));
-        assertEquals(1, body(cpp, "nested").split("::jnative::reference_get\\(", -1).length - 1, body(cpp, "nested"));
+        assertEquals(1, rowReads(body(cpp, "nested")), body(cpp, "nested"));
         for (String name : List.of("replaced", "nestedCall", "nestedVolatile"))
-            assertEquals(2, body(cpp, name).split("::jnative::reference_get\\(", -1).length - 1, body(cpp, name));
+            assertEquals(2, rowReads(body(cpp, name)), body(cpp, name));
         var compiled = builder.compile(generated);
         assertEquals(expected, ProcessHarness.run(temporary, List.of(compiled.executable().toString()),
                 Duration.ofSeconds(90), Map.of("JNATIVE_GC_INTERVAL", "1")));
+    }
+
+    private static long rowReads(String body) {
+        return Pattern.compile("::jnative::reference_get\\(|a_elements\\.get\\(").matcher(body).results().count();
     }
 
     private static String body(String cpp, String method) {

@@ -31,13 +31,10 @@ class ReferenceStoreProofTest {
         var builder = ProcessHarness.behavioralBuilder().classpath(classes).mainClass("ReferenceStoreProof")
                 .buildRoot(temporary.resolve("out")).buildType(buildType);
         var generated = builder.generate();
-        String cpp = Files.readString(generated.request().generatedSourcesDirectory()
-                .resolve("classes/ReferenceStoreProof.cpp"));
-        assertTrue(cpp.contains("reference_set_exact("), cpp);
-        assertTrue(cpp.contains("reference_set("), cpp);
-        int putStart = cpp.indexOf("void ReferenceStoreProof::put(");
-        assertTrue(putStart >= 0, cpp);
-        String put = cpp.substring(putStart, cpp.indexOf("\n}", putStart));
+        var methods = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(),
+                "ReferenceStoreProof");
+        assertTrue(methods.values().stream().anyMatch(body -> body.contains("reference_set(")));
+        String put = methods.get("put");
         assertTrue(put.contains("reference_set_exact("), put);
         assertFalse(put.contains("RootFrame<"), put);
         var result = builder.compile(generated);
