@@ -6,7 +6,6 @@ plugins {
 dependencies {
     implementation(project(":jNative:core"))
     runtimeOnly(project(":examples:tools"))
-    testImplementation(project(":jNative:cli"))
 }
 
 val builderMainClass = "com.github.xpenatan.jnative.examples.diagnostics.BuildDemo"
@@ -23,8 +22,8 @@ tasks.register<JavaExec>("verify_web") {
     group = "verification"
     description = "Run all seven examples in a browser and decode exported diagnostics reports."
     dependsOn("build_web")
-    classpath = sourceSets.test.get().runtimeClasspath
-    mainClass.set("com.github.xpenatan.jnative.examples.diagnostics.VerifyWeb")
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("com.github.xpenatan.jnative.examples.VerifyWeb")
     val configuration = nativeBuildType.get().lowercase()
     args(layout.buildDirectory.dir("native").get().asFile,
         file("src/main/native/demo.cpp"),

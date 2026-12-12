@@ -1,4 +1,4 @@
-package com.github.xpenatan.jnative.examples.diagnostics;
+package com.github.xpenatan.jnative.examples;
 
 import com.github.xpenatan.jnative.cli.Main;
 import com.github.xpenatan.jnative.internal.Json;

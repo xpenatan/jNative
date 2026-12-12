@@ -4,4 +4,5 @@ plugins {
 
 dependencies {
     implementation(project(":jNative:core"))
+    implementation(project(":jNative:cli"))
 }
