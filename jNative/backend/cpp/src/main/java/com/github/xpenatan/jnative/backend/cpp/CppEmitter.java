@@ -2934,6 +2934,10 @@ public final class CppEmitter implements Opcodes {
                 ? PackedFloatCopy.match(program, method, this::verifiedArraycopy) : null;
     }
 
+    boolean singleEntryThread() {
+        return ownedArrays.singleEntryThread();
+    }
+
     private boolean verifiedArraycopy(MethodInsnNode call) {
         if(call.getOpcode() != INVOKESTATIC || !call.owner.equals("java/lang/System")
                 || !call.name.equals("arraycopy") || !call.desc.equals("(Ljava/lang/Object;ILjava/lang/Object;II)V")) return false;

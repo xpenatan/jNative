@@ -4,6 +4,7 @@ import static org.objectweb.asm.Opcodes.*;
 
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
+import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.IincInsnNode;
 import org.objectweb.asm.tree.IntInsnNode;
 import org.objectweb.asm.tree.LdcInsnNode;
@@ -20,7 +21,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Proves fresh primitive arrays stay in the allocating method, including every alias and use.
+ * Proves fresh primitive array payloads are accessible only through local aliases and borrowers.
  */
 final class ConfinedArrays extends BasicInterpreter {
     private final Set<AbstractInsnNode> escaped =
@@ -142,6 +143,12 @@ final class ConfinedArrays extends BasicInterpreter {
             return new ArrayValue(result.getType(), instruction);
         }
         if(instruction.getOpcode() == ARRAYLENGTH) use(instruction, value);
+        else if(value instanceof ArrayValue array && instruction instanceof FieldInsnNode field
+                && borrowing != null && borrowing.writeOnlyRoot(field)) {
+            // Retain the actual object, including the static store and its
+            // memory ordering. A GC root alone cannot access the payload.
+            borrowed.add(array.allocation);
+        }
         else escape(value);
         JavaIntRange range = instruction instanceof IincInsnNode increment
                 ? range(value).binary(IADD, JavaIntRange.constant(increment.incr))

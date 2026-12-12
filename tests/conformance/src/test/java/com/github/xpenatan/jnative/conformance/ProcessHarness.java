@@ -1,5 +1,6 @@
 package com.github.xpenatan.jnative.conformance;
 
+import com.github.xpenatan.jnative.BuildType;
 import com.github.xpenatan.jnative.CrashReportMode;
 import com.github.xpenatan.jnative.NativeBuilder;
 import com.github.xpenatan.jnative.NativeCompilationResult;
@@ -26,6 +27,27 @@ import org.junit.jupiter.api.Assertions;
  * Differential test support. Each process has a time limit and an independent log.
  */
 final class ProcessHarness {
+    /** Check release lowering against the JVM while stressing roots between loop chunks. */
+    static Map<String, String> compareLoopFixture(Path directory, String name) throws Exception {
+        Path source = directory.resolve(name + ".java");
+        try (var stream = ProcessHarness.class.getResourceAsStream("/fixtures/" + source.getFileName())) {
+            Assertions.assertNotNull(stream);
+            Files.copy(stream, source);
+        }
+        Path classes = directory.resolve("classes");
+        javac(source, classes, 17);
+        var expected = run(directory, List.of(java(), "-cp", classes.toString(), name), Duration.ofSeconds(30));
+        Assertions.assertEquals(0, expected.exitCode(), expected.text());
+        var builder = behavioralBuilder().classpath(classes).mainClass(name)
+                .buildRoot(directory.resolve("out")).buildType(BuildType.RELEASE)
+                .stackTraces(StackTraceMode.NONE).javaSourceLocations(false).timeout(Duration.ofMinutes(5));
+        var generated = builder.generate();
+        var result = builder.compile(generated);
+        Assertions.assertEquals(expected, run(directory, List.of(result.executable().toString()),
+                Duration.ofSeconds(60), Map.of("JNATIVE_GC_INTERVAL", "1")));
+        return generatedMethodBodies(generated.request().generatedSourcesDirectory(), name);
+    }
+
     static String generatedClassSource(Path generated, String owner) throws IOException {
         var report = (Map<?, ?>)Json.read(
                 Files.readString(generated.resolve("source-map.json")));

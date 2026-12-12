@@ -52,6 +52,37 @@ inline bool host_little_endian() {
     const std::uint16_t value = 1;
     return *reinterpret_cast<const unsigned char*>(&value) != 0;
 }
+
+// A failed probe must not throw. The ordinary loop performs the successful
+// prefix and reports the first Java exception in its original order.
+template<char Kind, bool Write>
+inline std::uint8_t* indexed_data(Object* receiver, std::int32_t first, std::int32_t end) {
+    static_assert(Kind == 'B' || Kind == 'F', "Only byte and float views support indexed spans");
+    if (!receiver || first < 0 || first >= end || receiver->runtime_kind != RuntimeKind::buffer)
+        return nullptr;
+    auto* buffer = static_cast<ByteBuffer*>(receiver);
+    if (!buffer->direct || buffer->element != Kind || buffer->heap_array.get()
+            || (Write && buffer->read_only) || end > buffer->limit.get()
+            || (Kind == 'F' && (buffer->little_endian.get() != 0) != host_little_endian()))
+        return nullptr;
+    return buffer->storage->data() + buffer->offset;
+}
+
+inline std::int32_t load_byte(const std::uint8_t* data, std::int32_t index) {
+    return (data[index] ^ 128) - 128;
+}
+inline void store_byte(std::uint8_t* data, std::int32_t index, std::int32_t value) {
+    data[index] = static_cast<std::uint8_t>(value);
+}
+// Even a direct float view can begin at an odd byte offset.
+inline float load_float(const std::uint8_t* data, std::int32_t index) {
+    float value;
+    std::memcpy(&value, data + index * sizeof(float), sizeof(float));
+    return value;
+}
+inline void store_float(std::uint8_t* data, std::int32_t index, float value) {
+    std::memcpy(data + index * sizeof(float), &value, sizeof(float));
+}
 template<class T> T reverse_bytes(T value) {
     T result = 0;
     for (std::size_t byte = 0; byte < sizeof(T); ++byte) {

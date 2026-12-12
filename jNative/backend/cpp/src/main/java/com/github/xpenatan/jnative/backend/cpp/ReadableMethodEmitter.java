@@ -93,6 +93,8 @@ final class ReadableMethodEmitter {
     private final Map<ArrayViewKey, String> arrayLengths = new LinkedHashMap<>();
     private final Set<ArrayViewKey> uncheckedArrayViews = new HashSet<>();
     private ArrayCursor activeArrayCursor;
+    private final Map<MethodInsnNode, Expr> bufferCalls = new IdentityHashMap<>();
+    private IndexedLoop activeBuffer;
     private final boolean splitExceptionRegions;
     private final boolean initializedEntry;
     private final boolean initializedDependencyEntry;
@@ -2070,12 +2072,12 @@ final class ReadableMethodEmitter {
         if(receiver != null && !receiver.receiver
                 && (receiver.expression == null || receiver.expression.directLocal == null
                         || !receiver.type.equals(receiver.expression.directLocal.type)
-                        || checkedReceiverReads.add(receiver.expression.readIdentity)))
-            effect(
-                    expr(
-                            List.of(receiver),
-                            v -> "::jnative::require_non_null(" + v.getFirst() + ")",
-                            JavaEffects.CHECK));
+                        || checkedReceiverReads.add(receiver.expression.readIdentity))) {
+            Expr check = expr(List.of(receiver), v -> "::jnative::require_non_null(" + v.getFirst() + ")",
+                    JavaEffects.CHECK);
+            check.receiverCheck = call;
+            effect(check);
+        }
         var operands = new ArrayList<Value>();
         if(receiver != null) operands.add(receiver);
         operands.addAll(args);
@@ -2086,6 +2088,8 @@ final class ReadableMethodEmitter {
                             String self = isStatic ? null : rendered.getFirst();
                             List<String> values =
                                     rendered.subList(isStatic ? 0 : 1, rendered.size());
+                            if(activeBuffer != null && activeBuffer.call == call)
+                                return activeBuffer.access.render(activeBuffer.pointer, values);
                             if(program.platform(call.owner)
                                     || !backend.hasBinding(call) && RuntimeLibrary.intrinsic(call.owner, call.name, call.desc)) {
                                 if(!isStatic
@@ -2196,6 +2200,8 @@ final class ReadableMethodEmitter {
         else expression.afterArguments = true;
         if(backend.boundedCall(method.id(), call)) expression.withoutCollection();
         expression.generatedCall = call;
+        if(call.owner.equals("java/nio/ByteBuffer") || call.owner.equals("java/nio/FloatBuffer"))
+            bufferCalls.put(call, expression);
         expression.packedCopy = packedCopy;
         List<Type> argumentTypes = args.stream().map(value -> value.type).toList();
         if(backend.guardedPrimitiveCopy(call, Collections.nCopies(args.size(), ""), argumentTypes) != null)
@@ -2745,6 +2751,7 @@ final class ReadableMethodEmitter {
         boolean repeated;
         boolean afterArguments;
         MethodInsnNode generatedCall;
+        MethodInsnNode receiverCheck;
         Function<List<String>, CppEmitter.GuardedPrimitiveCopy> guardedCopy;
         PackedFloatCopy packedCopy;
         boolean confinedArray;
@@ -3994,7 +4001,7 @@ final class ReadableMethodEmitter {
                 if(step.kind == Kind.CONDITION
                         || step.kind == Kind.EDGE
                         || step.kind == Kind.MONITOR_ENTER) continue;
-                if(out.writeLoopUpdate(step, indent)) continue;
+                if(out.checkedByBufferGuard(step) || out.writeLoopUpdate(step, indent)) continue;
                 out.location(indent, step.line);
                 if(out.writeGuardedCopy(step, indent) || out.writePackedCopy(step, indent)) continue;
                 String expression = step.expression.code();
@@ -4280,11 +4287,15 @@ final class ReadableMethodEmitter {
                 out.line(indent, "::jnative::LoopSafepoint loop_safepoints;");
             }
             LoopGuard guard = simple ? out.rangeGuard(loop, indent) : null;
+            IndexedLoop buffer = out.indexedLoop(loop, counted, guard);
+            if(buffer != null) guard = buffer.guard;
             if(guard != null) {
                 boolean needsFallback = guard.condition != null;
                 if(needsFallback) out.line(indent, "if (" + guard.condition + ") {");
                 out.useUnchecked(guard.arrays, true);
+                out.selectBuffer(buffer);
                 writeGuardedLoop(out, needsFallback ? indent + 1 : indent, invert, guard, lazy, counted);
+                out.selectBuffer(null);
                 out.useUnchecked(guard.arrays, false);
                 if(needsFallback) {
                     out.line(indent, "} else {");
@@ -4354,10 +4365,17 @@ final class ReadableMethodEmitter {
                     + guard.counter.read() + ") + 64LL, " + guard.end + "));");
             boolean headerUpdate = out.canMoveUpdate(counted);
             ArrayCursor cursor = headerUpdate ? out.arrayCursor(guard, counted, indent + 1) : null;
-            out.beginLoopBody(indent + 1, guard.counter.read() + " < " + end, counted, headerUpdate, cursor);
-            out.reset();
-            out.writeLoopBody(body, indent + 2, counted, headerUpdate, cursor);
-            out.line(indent + 1, "}");
+            Local sum = cursor == null ? null : cursor.prefixAccumulator(loop, counted);
+            if(sum != null) {
+                out.line(indent + 1, sum.name + " = ::jnative::prefix_sum_i32(" + cursor.pointer + ", "
+                        + end + " - " + guard.counter.read() + ", " + sum.read() + ");");
+                out.line(indent + 1, guard.counter.name + " = " + end + ";");
+            } else {
+                out.beginLoopBody(indent + 1, guard.counter.read() + " < " + end, counted, headerUpdate, cursor);
+                out.reset();
+                out.writeLoopBody(body, indent + 2, counted, headerUpdate, cursor);
+                out.line(indent + 1, "}");
+            }
             out.line(indent, initialTestSatisfied ? "} while (" + loop.header.condition(invert) + ");" : "}");
             out.reset();
         }
@@ -4516,10 +4534,47 @@ final class ReadableMethodEmitter {
     private record LoopGuard(String condition, Set<ArrayViewKey> arrays, Local counter, String end) {
     }
 
+    private record IndexedLoop(MethodInsnNode call, IndexedBufferAccess access, String pointer, LoopGuard guard) {}
+
     private record ArrayCursor(ArrayViewKey array, Local counter, String pointer) {
         boolean matches(ArrayViewKey key, Value index) {
             Value value = index.canonical();
             return array.equals(key) && value.inline && value.expression != null && value.expression.directLocal == counter;
+        }
+
+        // Match the complete lowered body: sum += a[i]; a[i] = sum; ++i.
+        // The cursor already proves a confined payload and the whole chunk's bounds.
+        Local prefixAccumulator(Loop loop, CountedLoop counted) {
+            if(!array.element.equals("std::int32_t") || loop.members.size() != 2
+                    || counted.update.expression.incrementAmount != 1) return null;
+            Block body = loop.header.yes == loop.exit ? loop.header.no : loop.header.yes;
+            if(body.steps.size() != 3 || body.steps.getLast() != counted.update) return null;
+            Step accumulate = body.steps.getFirst(), store = body.steps.get(1);
+            if(accumulate.kind != Kind.STORE || !accumulate.expression.passThrough
+                    || accumulate.local == counter || !accumulate.local.type.equals(Type.INT_TYPE)
+                    || store.kind != Kind.EFFECT || !access(store.expression, true)
+                    || !reads(store.expression.values.get(2), accumulate.local)) return null;
+            Expr add = inlined(accumulate.expression.values.getFirst());
+            if(add == null || add.integerOperation != IADD) return null;
+            Value left = add.values.getFirst(), right = add.values.getLast();
+            return (reads(left, accumulate.local) && access(inlined(right), false))
+                    || (reads(right, accumulate.local) && access(inlined(left), false))
+                    ? accumulate.local : null;
+        }
+
+        private boolean access(Expr expression, boolean store) {
+            return expression != null && expression.arrayStore == store && array.element.equals(expression.arrayElement)
+                    && matches(arrayViewKey(expression.values.getFirst(), array.element), expression.values.get(1));
+        }
+
+        private static boolean reads(Value value, Local local) {
+            Expr expression = inlined(value);
+            return expression != null && expression.directLocal == local;
+        }
+
+        private static Expr inlined(Value value) {
+            Value canonical = value.canonical();
+            return canonical.inline ? canonical.expression : null;
         }
     }
 
@@ -4838,6 +4893,63 @@ final class ReadableMethodEmitter {
 
         boolean canMoveUpdate(CountedLoop counted) {
             return counted != null && !request.javaSourceLocations();
+        }
+
+        void selectBuffer(IndexedLoop buffer) {
+            activeBuffer = buffer;
+        }
+
+        boolean checkedByBufferGuard(Step step) {
+            return activeBuffer != null && step.expression.receiverCheck == activeBuffer.call;
+        }
+
+        // A single direct accessor on the induction variable can share a range
+        // check. No other thread, callback or field access may change the view.
+        IndexedLoop indexedLoop(Loop loop, CountedLoop counted, LoopGuard range) {
+            if(bufferCalls.isEmpty() || !canMoveUpdate(counted) || counted.update.expression.incrementAmount != 1
+                    || !backend.singleEntryThread() || loop.members.size() != 2 || !boundedLoopBody(loop, true))
+                return null;
+            Local counter = counted.update.local;
+            String end;
+            Set<ArrayViewKey> arrays;
+            if(range != null) {
+                if(range.condition != null || range.counter != counter) return null;
+                end = range.end;
+                arrays = range.arrays;
+            } else {
+                Value limit = loop.header.condition.expression.values.get(1).canonical();
+                if(!limit.inline || limit.expression == null || limit.expression.directLocal == null) return null;
+                Local bound = limit.expression.directLocal;
+                for(Block member : loop.members)
+                    for(Step step : member.steps)
+                        if(step.kind == Kind.STORE && step.local == bound) return null;
+                end = bound.read();
+                arrays = Set.of();
+            }
+            MethodInsnNode call = null;
+            IndexedBufferAccess access = null;
+            for(Block member : loop.members) {
+                for(int i = member.start; i < member.end; ++i) {
+                    AbstractInsnNode instruction = instructions.get(i);
+                    if(instruction instanceof FieldInsnNode || instruction.getOpcode() == ASTORE) return null;
+                    if(!(instruction instanceof MethodInsnNode candidate)) continue;
+                    if(call != null || !bufferCalls.containsKey(candidate)) return null;
+                    access = IndexedBufferAccess.verified(program, candidate);
+                    if(access == null || access.write && (i + 1 >= member.end || instructions.get(i + 1).getOpcode() != POP))
+                        return null;
+                    call = candidate;
+                }
+            }
+            if(call == null) return null;
+            Expr expression = bufferCalls.get(call);
+            Value buffer = expression.values.getFirst().canonical();
+            Value index = expression.values.get(1).canonical();
+            if(!buffer.inline || buffer.expression == null || buffer.expression.directLocal == null
+                    || !index.inline || index.expression == null || index.expression.directLocal != counter)
+                return null;
+            String pointer = name(buffer.expression.directLocal.name + "_data");
+            String condition = "auto* " + pointer + " = " + access.guard(buffer.code(), counter.read(), end);
+            return new IndexedLoop(call, access, pointer, new LoopGuard(condition, arrays, counter, end));
         }
 
         private String increment(CountedLoop counted) {

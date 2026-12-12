@@ -28,6 +28,8 @@
 #include <initializer_list>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 namespace jnative {
@@ -785,6 +787,41 @@ inline std::int64_t signed64(std::uint64_t x) {
 }
 inline std::int32_t add(std::int32_t a, std::int32_t b) { return signed32(std::uint32_t(a) + std::uint32_t(b)); }
 inline std::int64_t add(std::int64_t a, std::int64_t b) { return signed64(std::uint64_t(a) + std::uint64_t(b)); }
+
+// Inclusive scan over one already checked, confined chunk. Compute four
+// local sums independently of the preceding block, then add its carry.
+// All vector adds wrap in 32-bit lanes, as required by Java int arithmetic.
+inline std::int32_t prefix_sum_i32(std::int32_t* values, std::int32_t count, std::int32_t sum) {
+#if defined(__x86_64__) || defined(_M_X64)
+    auto carry = _mm_set1_epi32(sum);
+    for (; count >= 4; count -= 4, values += 4) {
+        __m128i block;
+        std::memcpy(&block, values, sizeof(block));
+        block = _mm_add_epi32(block, _mm_slli_si128(block, 4));
+        block = _mm_add_epi32(block, _mm_slli_si128(block, 8));
+        const auto result = _mm_add_epi32(carry, block);
+        carry = _mm_add_epi32(carry, _mm_shuffle_epi32(block, 0xff));
+        std::memcpy(values, &result, sizeof(result));
+    }
+    sum = _mm_cvtsi128_si32(carry);
+#elif defined(__ARM_NEON)
+    const auto zero = vdupq_n_s32(0);
+    auto carry = vdupq_n_s32(sum);
+    for (; count >= 4; count -= 4, values += 4) {
+        auto block = vld1q_s32(values);
+        block = vaddq_s32(block, vextq_s32(zero, block, 3));
+        block = vaddq_s32(block, vextq_s32(zero, block, 2));
+        vst1q_s32(values, vaddq_s32(carry, block));
+        carry = vaddq_s32(carry, vdupq_n_s32(vgetq_lane_s32(block, 3)));
+    }
+    sum = vgetq_lane_s32(carry, 0);
+#endif
+    for (std::int32_t i = 0; i < count; ++i) {
+        sum = add(sum, values[i]);
+        values[i] = sum;
+    }
+    return sum;
+}
 inline std::int32_t sub(std::int32_t a, std::int32_t b) { return signed32(std::uint32_t(a) - std::uint32_t(b)); }
 inline std::int64_t sub(std::int64_t a, std::int64_t b) { return signed64(std::uint64_t(a) - std::uint64_t(b)); }
 inline std::int32_t mul(std::int32_t a, std::int32_t b) { return signed32(std::uint32_t(a) * std::uint32_t(b)); }

@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
+import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.analysis.Analyzer;
@@ -28,7 +29,42 @@ final class ArrayBorrowing {
     private final Set<MethodId> visiting = new HashSet<>();
     private final Map<MethodId, Set<MethodId>> virtualTargets = new HashMap<>();
 
-    ArrayBorrowing(Program program) { this.program = program; }
+    // Omit the owner when recording reads so inherited field references
+    // cannot hide aliases. A name collision only makes the proof conservative.
+    private record StaticSlot(String name, String descriptor) {}
+    private final Set<StaticSlot> observedSlots = new HashSet<>();
+    private final boolean opaqueNativeAccess;
+
+    ArrayBorrowing(Program program) {
+        this.program = program;
+        boolean opaque = false;
+        for(var field : program.reflection().fields())
+            observedSlots.add(new StaticSlot(field.name(), field.descriptor()));
+        for(var method : program.methods().values()) {
+            var binding = method.nativeBinding();
+            if(method.nativeSymbol() != null && (binding == null || !binding.runtimeOnly())) opaque = true;
+            if(binding != null)
+                for(var field : binding.fields())
+                    observedSlots.add(new StaticSlot(field.name(), field.descriptor()));
+            for(var instruction : method.bytecode().instructions)
+                if(instruction instanceof FieldInsnNode field && field.getOpcode() == GETSTATIC)
+                    observedSlots.add(new StaticSlot(field.name, field.desc));
+        }
+        opaqueNativeAccess = opaque;
+    }
+
+    boolean opaqueNativeAccess() {
+        return opaqueNativeAccess;
+    }
+
+    boolean writeOnlyRoot(FieldInsnNode field) {
+        if(opaqueNativeAccess || field.getOpcode() != PUTSTATIC
+                || observedSlots.contains(new StaticSlot(field.name, field.desc))) return false;
+        var owner = program.classes().get(field.owner);
+        if(owner == null) return false;
+        return owner.fields.stream().anyMatch(slot -> slot.name.equals(field.name) && slot.desc.equals(field.desc)
+                && (slot.access & (ACC_STATIC | ACC_PUBLIC | ACC_PROTECTED)) == ACC_STATIC);
+    }
 
     boolean borrows(AbstractInsnNode instruction, int operand) {
         Set<MethodId> targets = callTargets(instruction);

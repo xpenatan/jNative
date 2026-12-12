@@ -229,6 +229,10 @@ final class OwnedArrays {
         return ownedFields.contains(new FieldId(owner, field.name, field.desc));
     }
 
+    boolean singleEntryThread() {
+        return concurrentOwners.isEmpty() && !borrowing.opaqueNativeAccess();
+    }
+
     boolean ordinaryArray(FieldInsnNode field) {
         return ordinaryArrays.contains(id(field));
     }
