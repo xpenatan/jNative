@@ -92,6 +92,7 @@ final class ReadableMethodEmitter {
     private final Map<ArrayViewKey, String> arrayViews = new LinkedHashMap<>();
     private final Map<ArrayViewKey, String> arrayLengths = new LinkedHashMap<>();
     private final Set<ArrayViewKey> uncheckedArrayViews = new HashSet<>();
+    private ArrayCursor activeArrayCursor;
     private final boolean splitExceptionRegions;
     private final boolean initializedEntry;
     private final boolean initializedDependencyEntry;
@@ -2368,14 +2369,16 @@ final class ReadableMethodEmitter {
                             String stored = put ? v.get(2) : "";
                             if(put && kind == 7)
                                 stored = "std::int16_t(((" + stored + " & 65535) ^ 32768) - 32768)";
-                            String view = arrayViews.get(arrayViewKey(array, element));
+                            ArrayViewKey key = arrayViewKey(array, element);
+                            String view = arrayViews.get(key);
+                            if(activeArrayCursor != null && activeArrayCursor.matches(key, index)) {
+                                String current = "*" + activeArrayCursor.pointer;
+                                return put ? current + " = " + stored : current;
+                            }
                             if(kind != 5 && (kind != 4 || !put) && view != null)
                                 return view
                                         + (put ? ".set" : ".get")
-                                        + (uncheckedArrayViews.contains(
-                                        arrayViewKey(array, element))
-                                        ? "_unchecked("
-                                        : "(")
+                                        + (uncheckedArrayViews.contains(key) ? "_unchecked(" : "(")
                                         + v.get(1)
                                         + (put ? ", " + stored : "")
                                         + ")";
@@ -3072,7 +3075,7 @@ final class ReadableMethodEmitter {
         locals.values().removeAll(unused);
     }
 
-    private record Loop(Block header, Set<Block> members, Block exit) {
+    private record Loop(Block header, Set<Block> members, Block exit, List<Block> entries) {
     }
 
     private record CountedLoop(Step update) {
@@ -3506,7 +3509,10 @@ final class ReadableMethodEmitter {
                             .filter(b -> b.start > head.start)
                             .max(Comparator.comparingInt(b -> b.start))
                             .orElse(null);
-            loops.put(head, new Loop(head, entry.getValue(), exit));
+            List<Block> entries = predecessors.get(head).stream()
+                    .filter(previous -> !entry.getValue().contains(previous))
+                    .toList();
+            loops.put(head, new Loop(head, entry.getValue(), exit, entries));
         }
         Set<Block> universe = new HashSet<>(all);
         universe.add(null); // Synthetic method exit.
@@ -4275,13 +4281,16 @@ final class ReadableMethodEmitter {
             }
             LoopGuard guard = simple ? out.rangeGuard(loop, indent) : null;
             if(guard != null) {
-                out.line(indent, "if (" + guard.condition + ") {");
+                boolean needsFallback = guard.condition != null;
+                if(needsFallback) out.line(indent, "if (" + guard.condition + ") {");
                 out.useUnchecked(guard.arrays, true);
-                writeGuardedLoop(out, indent + 1, invert, guard, lazy, counted);
+                writeGuardedLoop(out, needsFallback ? indent + 1 : indent, invert, guard, lazy, counted);
                 out.useUnchecked(guard.arrays, false);
-                out.line(indent, "} else {");
-                writeLoop(out, indent + 1, simple, invert, true, lazy, counted);
-                out.line(indent, "}");
+                if(needsFallback) {
+                    out.line(indent, "} else {");
+                    writeLoop(out, indent + 1, simple, invert, true, lazy, counted);
+                    out.line(indent, "}");
+                }
             }
             else {
                 writeLoop(out, indent, simple, invert, true, lazy, counted);
@@ -4310,7 +4319,7 @@ final class ReadableMethodEmitter {
             boolean headerUpdate = !initialTestSatisfied && out.canMoveUpdate(counted);
             String condition = simple ? header.condition(invert) : "true";
             if (initialTestSatisfied) out.line(indent, "do {");
-            else out.beginLoopBody(indent, condition, counted, headerUpdate);
+            else out.beginLoopBody(indent, condition, counted, headerUpdate, null);
             out.reset();
             out.line(
                     indent + 1,
@@ -4325,7 +4334,7 @@ final class ReadableMethodEmitter {
                 out.line(indent + 2, "break;");
                 out.line(indent + 1, "}");
             }
-            out.writeLoopBody(body, indent + 1, counted, headerUpdate);
+            out.writeLoopBody(body, indent + 1, counted, headerUpdate, null);
             out.label(header, indent + 1);
             out.line(indent, initialTestSatisfied ? "} while (" + header.condition(invert) + ");" : "}");
             out.reset();
@@ -4344,9 +4353,10 @@ final class ReadableMethodEmitter {
                     + " = static_cast<std::int32_t>(std::min<std::int64_t>(static_cast<std::int64_t>("
                     + guard.counter.read() + ") + 64LL, " + guard.end + "));");
             boolean headerUpdate = out.canMoveUpdate(counted);
-            out.beginLoopBody(indent + 1, guard.counter.read() + " < " + end, counted, headerUpdate);
+            ArrayCursor cursor = headerUpdate ? out.arrayCursor(guard, counted, indent + 1) : null;
+            out.beginLoopBody(indent + 1, guard.counter.read() + " < " + end, counted, headerUpdate, cursor);
             out.reset();
-            out.writeLoopBody(body, indent + 2, counted, headerUpdate);
+            out.writeLoopBody(body, indent + 2, counted, headerUpdate, cursor);
             out.line(indent + 1, "}");
             out.line(indent, initialTestSatisfied ? "} while (" + loop.header.condition(invert) + ");" : "}");
             out.reset();
@@ -4504,6 +4514,13 @@ final class ReadableMethodEmitter {
     }
 
     private record LoopGuard(String condition, Set<ArrayViewKey> arrays, Local counter, String end) {
+    }
+
+    private record ArrayCursor(ArrayViewKey array, Local counter, String pointer) {
+        boolean matches(ArrayViewKey key, Value index) {
+            Value value = index.canonical();
+            return array.equals(key) && value.inline && value.expression != null && value.expression.directLocal == counter;
+        }
     }
 
     private record StoreIndex(ArrayViewKey array, Local base, int offset) {
@@ -4828,17 +4845,37 @@ final class ReadableMethodEmitter {
             return (update.expression.incrementAmount > 0 ? "++" : "--") + update.local.name;
         }
 
-        void beginLoopBody(int indent, String condition, CountedLoop counted, boolean headerUpdate) {
-            line(indent, headerUpdate ? "for (; " + condition + "; " + increment(counted) + ") {"
+        ArrayCursor arrayCursor(LoopGuard guard, CountedLoop counted, int indent) {
+            // Only the unconditional, same-length proof guarantees that every
+            // access uses this counter, with a single final increment.
+            if (guard.condition != null || guard.arrays.size() != 1 || counted.update.local != guard.counter)
+                return null;
+            ArrayViewKey array = guard.arrays.iterator().next();
+            if (!array.confined || array.local == null
+                    || !(array.element.equals("std::int32_t") || array.element.equals("std::int64_t")))
+                return null;
+            // Acquire only inside a nonempty, range-proven chunk, after its GC poll.
+            String pointer = name(array.hint + "_ptr");
+            line(indent, "auto* " + pointer + " = " + arrayViews.get(array)
+                    + ".address_unchecked(" + guard.counter.read() + ");");
+            return new ArrayCursor(array, guard.counter, pointer);
+        }
+
+        void beginLoopBody(int indent, String condition, CountedLoop counted, boolean headerUpdate, ArrayCursor cursor) {
+            String advance = cursor == null ? "" : ", ++" + cursor.pointer;
+            line(indent, headerUpdate ? "for (; " + condition + "; " + increment(counted) + advance + ") {"
                     : "while (" + condition + ") {");
         }
 
-        void writeLoopBody(Node body, int indent, CountedLoop counted, boolean headerUpdate) {
+        void writeLoopBody(Node body, int indent, CountedLoop counted, boolean headerUpdate, ArrayCursor cursor) {
             CountedLoop previous = activeCounter;
             boolean previousPlacement = counterInHeader;
+            ArrayCursor previousCursor = activeArrayCursor;
             activeCounter = counted;
             counterInHeader = headerUpdate;
+            activeArrayCursor = cursor;
             body.write(this, indent);
+            activeArrayCursor = previousCursor;
             activeCounter = previous;
             counterInHeader = previousPlacement;
         }
@@ -5100,6 +5137,22 @@ final class ReadableMethodEmitter {
             arrayLengths.putAll(previous);
         }
 
+        private boolean startsNonnegative(Loop loop, Local counter) {
+            // Only direct constant assignments on every incoming path qualify.
+            // A throw could reach a handler before the last assignment in its block.
+            if (!exceptionTable.isEmpty() || loop.header == blocks.getFirst() || loop.entries.isEmpty())
+                return false;
+            for (Block entry : loop.entries) {
+                Step store = null;
+                for (Step step : entry.steps)
+                    if (step.kind == Kind.STORE && step.local == counter) store = step;
+                if (store == null || !store.expression.passThrough
+                        || !(readIdentity(store.expression.values.getFirst()) instanceof Integer start)
+                        || start < 0) return false;
+            }
+            return true;
+        }
+
         LoopGuard rangeGuard(Loop loop, int indent) {
             LoopRangePlan plan = loopRangePlans.get(loop);
             if (plan == null) return null;
@@ -5115,8 +5168,9 @@ final class ReadableMethodEmitter {
             ArrayRange lengthRange = arrays.get(limitArray);
             if (!plan.inclusive && cachedLength != null && arrays.size() == 1
                     && lengthRange != null && lengthRange.counterOnly) {
-                // A stable array length supplies the upper bound.
-                return new LoopGuard(counter.read() + " >= 0", arrays.keySet(), counter, limit);
+                // A unit increment below a stable array length cannot wrap.
+                String condition = startsNonnegative(loop, counter) ? null : counter.read() + " >= 0";
+                return new LoopGuard(condition, arrays.keySet(), counter, limit);
             }
 
             String end = limit + (plan.inclusive ? " + 1LL" : "");

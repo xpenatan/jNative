@@ -29,6 +29,17 @@ public class ArrayLengthViews {
         for (int i = 0; i < values.length; i++) { values[i] = i + 1; sum += values[i]; }
         return sum;
     }
+    static long confinedLong(int size) {
+        long[] values = new long[size];
+        for (int i = 1; i < values.length; i++) values[i] = Long.MAX_VALUE - i;
+        long sum = 0;
+        for (int i = 1; i < values.length; i++) {
+            if ((i & 1) != 0) continue;
+            sum += values[i];
+            values[i] = sum;
+        }
+        return sum + (size == 0 ? 0 : values[size - 1]);
+    }
     static long fields(Key[] values, int start, int rounds) {
         long sum = 0;
         for (int r = 0; r < rounds; r++)
@@ -43,6 +54,13 @@ public class ArrayLengthViews {
     static int shifted(int[] values) {
         int sum = 0;
         for (int i = 0; i < values.length; i++) { ticks++; sum += values[i + 1]; }
+        return sum;
+    }
+    static int alternate(int[] values, boolean negative) {
+        int sum = 0;
+        int i = 0;
+        if (negative) i = -1;
+        for (; i < values.length; i++) sum += values[i];
         return sum;
     }
     static int reassigned(int[] first, int[] second) {
@@ -68,7 +86,11 @@ public class ArrayLengthViews {
         System.out.println(mutable());
         System.out.println(reassigned(new int[]{3, 5, 7}, new int[0]));
         System.out.println(reassigned(new int[]{3, 5, 7}, new int[]{11, 13}));
-        System.out.println(confined(0) + confined(17));
+        for (int size : new int[]{0, 1, 17, 63, 64, 65, 129, 130})
+            System.out.println(confined(size) + confinedLong(size));
+        System.out.println(alternate(new int[]{3, 5, 7}, false));
+        try { alternate(new int[]{3, 5, 7}, true); }
+        catch (ArrayIndexOutOfBoundsException expected) { System.out.println("negative entry"); }
         System.out.println(fields(null, 0, 0));
         System.out.println(fields(new Key[0], 0, 1));
         Key[] keys = new Key[130];
@@ -94,6 +116,7 @@ public class ArrayLengthViews {
         int[] values = new int[1024];
         values[1023] = 9;
         long sum = primitive(values, 1000);
+        sum += confined(8193) + confinedLong(8193);
         sum += fields(keys, 0, 1000);
         done = true;
         collector.join();

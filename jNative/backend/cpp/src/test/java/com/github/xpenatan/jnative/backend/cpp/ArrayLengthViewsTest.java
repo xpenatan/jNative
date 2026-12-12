@@ -36,6 +36,36 @@ class ArrayLengthViewsTest {
                         for (int i = start; i < values.length; i++) sum += values[i];
                         return sum;
                     }
+                    static int fromSecond(int[] values) {
+                        int sum = 0;
+                        for (int i = 1; i < values.length; i++) sum += values[i];
+                        return sum;
+                    }
+                    static int confined(int size) {
+                        int[] values = new int[size];
+                        int sum = 0;
+                        for (int i = 0; i < values.length; i++) { values[i] = i; sum += values[i]; }
+                        return sum;
+                    }
+                    static int confinedLong(int size) {
+                        long[] values = new long[size];
+                        long sum = 0;
+                        for (int i = 1; i < values.length; i++) { values[i] = i; sum += values[i]; }
+                        return (int) sum;
+                    }
+                    static int confinedDynamic(int size, int start) {
+                        int[] values = new int[size];
+                        int sum = 0;
+                        for (int i = start; i < values.length; i++) sum += values[i];
+                        return sum;
+                    }
+                    static int alternate(int[] values, boolean negative) {
+                        int sum = 0;
+                        int i = 0;
+                        if (negative) i = -1;
+                        for (; i < values.length; i++) sum += values[i];
+                        return sum;
+                    }
                     static int shifted(int[] values) {
                         int sum = 0;
                         for (int i = 0; i < values.length; i++) sum += values[i + 1];
@@ -61,7 +91,9 @@ class ArrayLengthViewsTest {
                     public static void main(String[] args) {
                         int[] values = {1, 2}; State state = new State(); state.values = values;
                         System.out.println(references(new Object[]{state}, 2) + primitives(values, 2)
-                                + indexed(values, 0) + shifted(new int[0]) + parallel(values, values)
+                                + indexed(values, 0) + fromSecond(values) + alternate(values, false)
+                                + confined(130) + confinedLong(130) + confinedDynamic(130, 0)
+                                + shifted(new int[0]) + parallel(values, values)
                                 + reassigned(values, new int[0]) + mutableRead(state, values));
                     }
                 }
@@ -77,10 +109,28 @@ class ArrayLengthViewsTest {
             assertFalse(body.contains("::jnative::array_length("), body);
             assertTrue(body.contains("const std::int32_t values_length ="), body);
         }
-        assertTrue(method(cpp, "primitives").contains("values_elements.get_unchecked("), cpp);
-        for (String name : List.of("primitives", "indexed")) {
+        for (String name : List.of("primitives", "fromSecond")) {
             String body = method(cpp, name);
+            assertFalse(body.contains("address_unchecked"), body);
+            assertTrue(body.contains("values_elements.get_unchecked("), body);
+            assertTrue(body.contains("chunk_end"), body);
+            assertTrue(body.contains("loop_safepoints.poll()"), body);
+            assertFalse(body.contains("if (i >= 0)"), body);
+            assertFalse(body.contains("values_elements.get("), body);
+        }
+        for (String name : List.of("confined", "confinedLong")) {
+            String body = method(cpp, name);
+            int poll = body.indexOf("loop_safepoints.poll()");
+            int pointer = body.indexOf("auto* values_ptr = values_elements.address_unchecked(i)");
+            assertTrue(poll >= 0 && pointer > poll, body);
+            assertTrue(body.contains("for (; i < chunk_end; ++i, ++values_ptr)"), body);
+            assertTrue(body.contains("*values_ptr = "), body);
+        }
+        for (String name : List.of("indexed", "alternate", "confinedDynamic")) {
+            String body = method(cpp, name);
+            assertFalse(body.contains("address_unchecked"), body);
             assertTrue(body.contains("if (i >= 0)"), body);
+            assertTrue(body.contains("values_elements.get("), body);
             assertFalse(body.contains("range_iterations"), body);
             assertFalse(body.contains("valid_array_ranges"), body);
         }

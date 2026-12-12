@@ -1192,6 +1192,7 @@ public:
         return first >= 0 && last >= 0 && first < length_ && last < length_;
     }
     // The generated fast path proves the entire index range before using these.
+    T* address_unchecked(std::int32_t index) const { return elements_ + index; }
     T get_unchecked(std::int32_t index) const {
         // Copy the object representation so strict-FP compilers can forward
         // floating bits into byte transfers without a stack spill/reload.

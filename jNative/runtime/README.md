@@ -58,9 +58,13 @@ collection. Constructing a view does not throw on a null input: `length()` or an
 element access reports the failure when Java first uses it. The compiler can
 snapshot a stable local array's length at the first loop-head test and use that
 limit in its range proof. Proven ranges use unchecked element access between
-collection checks at most 64 iterations apart; reference and shared primitive
-payload loads remain atomic. Other paths keep checked access and original
-exception ordering.
+collection checks at most 64 iterations apart. For a confined local `int[]` or
+`long[]`, the compiler can advance a pointer with the loop counter when every
+entry starts at a known nonnegative index, the loop stops at the array length
+and the counter increments once at the end of each iteration. It takes the
+pointer after the collection check, inside each nonempty chunk. Reference and
+shared primitive payload loads remain atomic. Other paths keep checked access
+and original exception ordering.
 
 ## Small performance probes
 
