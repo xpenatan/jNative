@@ -59,12 +59,13 @@ class RuntimeSupportShardingTest {
         var generated = builder.generate();
         Path directory = generated.request().generatedSourcesDirectory();
         Map<String, String> shards = supportSources(directory);
+        String preamble = Files.exists(directory.resolve("java_inline.hpp")) ? "java_inline.hpp" : "application.hpp";
         assertTrue(shards.size() > 2, "Expected generated and managed API namespace splits: " + shards.keySet());
         int index = 0;
         for(var shard : shards.entrySet()) {
             assertEquals(index == 0 ? "runtime_support.cpp"
                     : "runtime_support_%03d.cpp".formatted(index), shard.getKey());
-            assertTrue(shard.getValue().startsWith("#include \"application.hpp\""), shard.getKey());
+            assertTrue(shard.getValue().startsWith("#include \"" + preamble + "\""), shard.getKey());
             // A complete group can exceed the threshold by its own size.
             assertTrue(shard.getValue().length() < 1024 * 1024 + 16 * 1024, shard.getKey());
             index++;

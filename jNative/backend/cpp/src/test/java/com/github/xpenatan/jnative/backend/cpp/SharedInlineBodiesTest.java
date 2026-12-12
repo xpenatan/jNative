@@ -64,6 +64,7 @@ class SharedInlineBodiesTest {
             }
             String header = sources.get(InliningPlan.FILE);
             assertNotNull(header);
+            assertTrue(header.contains("#include \"application.hpp\""), header);
             assertTrue(header.contains("JNATIVE_FORCEINLINE "), header);
             assertTrue(header.contains("::initialized_read("), header);
             assertFalse(header.contains("::initialized_collect("), header);
@@ -89,6 +90,7 @@ class SharedInlineBodiesTest {
                 var owner = Json.object(value);
                 String cpp = sources.get((String)owner.get("cppFile"));
                 assertTrue(cpp.contains("#include \"java_inline.hpp\""), cpp);
+                assertFalse(cpp.contains("#include \"application.hpp\""), cpp);
                 assertFalse(cpp.lines().anyMatch(line -> line.startsWith("JNATIVE_FORCEINLINE ")), cpp);
             }
         }

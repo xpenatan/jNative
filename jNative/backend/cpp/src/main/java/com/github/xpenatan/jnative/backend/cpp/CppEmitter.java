@@ -193,7 +193,12 @@ public final class CppEmitter implements Opcodes {
         imports.append("#ifdef __cplusplus\n}\n#endif\n#endif\n");
         sources.put("jnative_imports.h", imports.toString());
         String inlinePreamble = out.toString();
-        if(!request.stackTraces().javaFrames()) line("#include \"" + InliningPlan.FILE + "\"");
+        if(!request.stackTraces().javaFrames()) {
+            // The shared header already contains the complete preamble, including
+            // user headers which may define functions without include guards.
+            out.setLength(0);
+            line("#include \"" + InliningPlan.FILE + "\"");
+        }
         String preamble = out.toString();
         SupportSources support = new SupportSources(sources, preamble);
         StringBuilder mappings =
