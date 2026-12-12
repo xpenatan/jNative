@@ -166,9 +166,11 @@ bool Heap::try_close() {
 void Heap::park(std::unique_lock<::jnative::platform::Mutex>& lock) {
     if (collecting_ && collector_ != current_thread()) {
         current_thread()->state = ThreadState::at_safepoint;
+        ++parked_threads_;
         changed_.notify_all();
         changed_.wait(lock, [&] { return !collecting_; });
         current_thread()->state = ThreadState::running_managed;
+        if (--parked_threads_ == 0) changed_.notify_all();
     }
 }
 void Heap::poll() {
@@ -186,6 +188,10 @@ void Heap::collect() {
             || current_thread()->state != ThreadState::running_managed)
         throw std::logic_error("Collection outside managed execution");
     std::unique_lock<::jnative::platform::Mutex> lock(mutex_);
+    // Let each thread stopped by the previous cycle leave its safepoint.
+    // Otherwise a tight System.gc() loop can reacquire the lock indefinitely
+    // while the same threads remain parked. Join a concurrent request as usual.
+    changed_.wait(lock, [&] { return collecting_ || parked_threads_ == 0; });
     if (collecting_) { park(lock); return; }
     auto start = measure_ ? platform::MonotonicClock::now() : platform::MonotonicClock::time_point{};
     collecting_ = true;

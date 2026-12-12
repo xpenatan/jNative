@@ -52,6 +52,14 @@ collection timings, `allocated_bytes`, `managed_bytes`, `peak_managed_bytes`, an
 `pooled_bytes` (reserved page storage, including empty cached pages). These are
 runtime storage diagnostics, not process RSS measurements.
 
+Collection stops managed threads at cooperative safepoints. A thread entering
+native code publishes its roots to its attached heap. On reentry it checks for
+a pending collection on that same heap before accessing managed storage.
+Concurrent requests can share a collection. Before starting another cycle,
+the collector lets threads parked by the previous cycle leave their safepoints.
+This lets managed loops make progress even if another thread repeatedly calls
+`System.gc()`.
+
 Array views borrow immutable length and storage metadata; they do not retain an
 array or its elements. The generated caller must keep the array alive across
 collection. Constructing a view does not throw on a null input: `length()` or an

@@ -113,6 +113,8 @@ class PackedFloatCopyTest {
 
         var builder = ProcessHarness.behavioralBuilder().classpath(classes).mainClass("PackedFloats")
                 .buildRoot(temporary.resolve("out")).buildType(buildType);
+        if (buildType == BuildType.DEBUG)
+            builder.cmakeDefine("CMAKE_CXX_STANDARD", "11").cmakeDefine("CMAKE_CXX_STANDARD_REQUIRED", "ON");
         var generated = builder.generate();
         Path sources = generated.request().generatedSourcesDirectory();
         String cpp = ProcessHarness.generatedClassSource(sources, "PackedFloats");

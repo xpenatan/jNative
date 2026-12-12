@@ -222,6 +222,33 @@ void concurrent_pressure(Heap& heap) {
     require(correct && intact.load(), "Concurrent partial batches lost roots or exceeded the pressure bound");
 }
 
+void safepoint_progress(Heap& heap) {
+    std::atomic<bool> ready{false}, done{false};
+    std::atomic<int> resumed{0};
+    std::thread worker([&] {
+        ThreadContext context;
+        heap.attach(&context);
+        ready.store(true);
+        while (!done.load()) {
+            if (heap.collection_pending()) {
+                heap.poll();
+                ++resumed;
+            }
+        }
+        heap.detach(&context);
+    });
+    while (!ready.load()) std::this_thread::yield();
+    bool progressed = true;
+    for (int cycle = 0; cycle < 512; ++cycle) {
+        heap.collect();
+        // The current wakeup may be pending, but all earlier ones must have returned.
+        if (resumed.load() < cycle) progressed = false;
+    }
+    done.store(true);
+    { NativeRegion waiting; worker.join(); }
+    require(progressed, "Repeated collection starved a managed thread at a safepoint");
+}
+
 void automatic_pressure(Heap& heap) {
     // A survivor budget not divisible by 64 exercises the partial final batch.
     LocalRoot<ReferenceArray> retained(ReferenceArray::create(1030, "[Ljava/lang/Object;", 0));
@@ -423,6 +450,7 @@ int main(int argc, char** argv) {
         else if (contract == "failures") failures(heap);
         else if (contract == "pressure") pressure(heap);
         else if (contract == "concurrent-pressure") concurrent_pressure(heap);
+        else if (contract == "safepoint-progress") safepoint_progress(heap);
         else if (contract == "automatic-pressure") automatic_pressure(heap);
         else if (contract == "byte-pressure") byte_pressure(heap);
         else if (contract == "byte-detach") byte_detach(heap);

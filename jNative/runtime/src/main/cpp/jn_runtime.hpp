@@ -221,6 +221,7 @@ class Heap {
     std::atomic<std::size_t> byte_threshold_{4 * 1024 * 1024};
     bool adaptive_threshold_ = true;
     bool collecting_ = false;
+    std::size_t parked_threads_ = 0;
     std::atomic<bool> collection_requested_{false};
     bool closed_ = false;
     ThreadContext* collector_ = nullptr;
@@ -1466,9 +1467,9 @@ JNATIVE_FORCEINLINE void store_float_group(float* source, float* target, Values.
 #endif
 }
 
-template<int... Lanes, int... Groups, class... Values>
+template<int... Lanes, std::int32_t... Groups, class... Values>
 JNATIVE_FORCEINLINE void store_float_groups(float* source, float* target,
-        std::integer_sequence<int, Groups...>, Values... values) {
+        PrimitiveArrayCopyIndices<Groups...>, Values... values) {
     const int writes[] = {0, (store_float_group<4 * Groups, Lanes...>(source, target, values...), 0)...};
     (void)writes;
 }
@@ -1488,8 +1489,9 @@ JNATIVE_FORCEINLINE bool try_packed_float_copy(Object* source, std::int32_t from
     const auto input = static_cast<Array*>(source);
     const auto output = static_cast<Array*>(target);
     if (from < 0 || to < 0 || from > input->length - Count || to > output->length - Count) return false;
+    using Groups = typename detail::MakePrimitiveArrayCopyIndices<Count / 4>::type;
     detail::store_float_groups<Lanes...>(input->elements.get() + from, output->elements.get() + to,
-            std::make_integer_sequence<int, Count / 4>{}, values...);
+            Groups{}, values...);
     return true;
 }
 
