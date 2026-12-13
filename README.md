@@ -5,7 +5,7 @@ without a JVM. It includes garbage collection, threading, basic reflection and
 C/C++ native interop.
 
 The [project-owned comparison suite](tests/conformance/README.md) compares jNative
-with GraalVM Native Image and standalone C++ on 196 cases. Run
+with GraalVM Native Image and standalone C++ on 232 cases. Run
 `./gradlew :tests:conformance:listComparisonCases` to see each Java source,
 C++ counterpart, operation and input size. The timed runner uses Windows and MSVC.
 

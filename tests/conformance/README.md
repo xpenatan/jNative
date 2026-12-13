@@ -5,7 +5,7 @@ framework, renderer, graphics driver, sibling checkout, external application
 executable, or another project's build helper. Comparators are jNative,
 GraalVM Native Image and equivalent standalone C++.
 
-The default `all` selection runs thirteen suites with **73 operations and 196 default
+The default `all` selection runs fourteen suites with **85 operations and 232 default
 size combinations**. The `general` suite covers integer arithmetic, interface dispatch,
 reference and typed-array allocation, list/map growth, cold string hashing, and
 string searches. String input preparation and output are outside measured
@@ -140,7 +140,8 @@ Select independent probes with `-PcomparisonSuite=<suite>`:
 | `algorithms` | 2 | 6 | In-place prefix sums and binary searches for insertion points |
 | `access` | 8 | 16 | Absolute byte reads and writes, float reads and conversions, integer updates and array copies |
 | `lifecycle` | 4 | 8 | Live objects, object churn, worker startup and worker handoff |
-| Total | 73 | 196 | Each operation may have several sizes |
+| `game` | 12 | 36 | Particle loops, culling, indirect reads, sorting, a grid update and vertex buffers |
+| Total | 85 | 232 | Each operation may have several sizes |
 
 Select `-PcomparisonSuite=access` to separate the costs of direct buffer
 access and integer arithmetic from allocation. The `array-private` control
@@ -155,6 +156,30 @@ converts each value to a Java int before accumulating into a long.
 All three use exactly representable integer inputs and agree at equal round
 counts. Compare implementations within each row. Calibration can select
 different round counts across operations.
+
+Use `-PcomparisonSuite=game` to run the following operations at 64, 4096
+and 65536 elements. To select one pair at the same size, add
+`-PcomparisonCases=read-.*:4096`. To select the combined stream, use
+`-PcomparisonCases=vertex-stream:.*`.
+
+| Operations | Work per round |
+|---|---|
+| `particles-soa`, `particles-packed` | Add velocity to 2D positions in separate arrays or interleaved records |
+| `cull` | Collect visible entity indices for a moving rectangular view |
+| `gather` | Sum terrain heights along a deterministic indirect index path |
+| `histogram`, `counting-sort` | Count tile IDs in 256 buckets, optionally scatter entity indices in stable order |
+| `stencil` | Update interior grid cells from their four neighbors and swap grids |
+| `write-indexed`, `write-relative` | Change one input, write a native-order direct float buffer and publish it |
+| `read-indexed`, `read-relative` | Change one buffer element and accumulate each float into an array |
+| `vertex-stream` | Translate coordinates into a direct float buffer, flip it and accumulate its contents |
+
+These CPU workloads require no graphics device. Setup, result hashing and cleanup
+are outside the measured region. Each read accumulates into the previous round's
+output. Write probes publish a reference each round and hash the final contents.
+The C++ counterpart uses contiguous storage and a pointer cursor for relative
+operations. JVM comparisons check final positions and limits. The tests also
+check that equivalent layouts and addressing modes agree at equal round counts.
+Calibration may choose different round counts for different operations.
 
 With `-PcomparisonSuite=lifecycle`, `gc-live` traverses a live object array
 and `gc-churn` replaces a quarter of it per round. Both request collection

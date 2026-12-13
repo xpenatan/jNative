@@ -37,6 +37,9 @@ public final class BenchmarkScores {
     private static final List<String> NESTED_ARRAY = List.of("rows-8", "rows-24", "rows-variable", "flat-24");
     private static final List<String> RUNTIME_COST = List.of("store-rows", "store-objects", "store-cells", "buffer-bulk", "buffer-scalar");
     private static final List<String> TRANSFER = List.of("array-copy", "buffer-copy", "buffer-swap");
+    private static final List<String> GAME = List.of("particles-soa", "particles-packed", "cull", "gather",
+            "histogram", "counting-sort", "stencil", "read-indexed", "read-relative", "write-indexed",
+            "write-relative", "vertex-stream");
     private static final List<String> ALGORITHMS = List.of("prefix-sum", "lower-bound");
     private static final List<String> ACCESS = List.of("byte-put", "byte-get", "float-get", "float-sum",
             "float-array-cast", "int-update",
@@ -187,6 +190,9 @@ public final class BenchmarkScores {
             for (int size : List.of(64, 1024))
                 cases.add(new Case("lifecycle", operation, size,
                         operation.equals("worker-handoff") ? 65536 / size : 128));
+        for (String operation : GAME)
+            for (int size : List.of(64, 4096, 65536))
+                cases.add(new Case("game", operation, size, 2_097_152 / size));
         for (String operation : TRANSFER)
             for (int size : List.of(20, 4096, 163820))
                 cases.add(new Case("transfer", operation, size, Math.max(1, 16777216 / size)));
@@ -317,6 +323,7 @@ public final class BenchmarkScores {
         verifySmallInputs(selected, "algorithms", ALGORITHMS);
         verifySmallInputs(selected, "access", ACCESS);
         verifySmallInputs(selected, "lifecycle", LIFECYCLE);
+        verifySmallInputs(selected, "game", GAME);
         for (String operation : ALLOCATION) {
             if (selected.stream().noneMatch(work -> work.suite().equals("allocation") && work.operation().equals(operation))) continue;
             for (int rounds : List.of(10, 73)) {

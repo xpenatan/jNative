@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
@@ -42,7 +43,7 @@ class BenchmarkComparisonTest {
     @Test
     void fullSelectionContainsAllOwnedSuitesAndCases() {
         var suites = ProjectComparison.selectedSuites("all");
-        assertEquals(13, suites.size());
+        assertEquals(14, suites.size());
         assertEquals(suites.size(), suites.stream().distinct().count());
         int cases = 0;
         int operations = 0;
@@ -55,8 +56,8 @@ class BenchmarkComparisonTest {
             operations += (int)workloads.stream().map(BenchmarkScores.Case::operation).distinct().count();
             assertTrue(workloads.stream().allMatch(work -> work.suite().equals(suite)));
         }
-        assertEquals(73, operations);
-        assertEquals(196, cases);
+        assertEquals(85, operations);
+        assertEquals(232, cases);
         assertEquals(1, ProjectComparison.selectedSuites("general").size());
     }
 
@@ -99,7 +100,7 @@ class BenchmarkComparisonTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"access", "lifecycle"})
+    @ValueSource(strings = {"access", "lifecycle", "game"})
     void runtimeWorkloadsMatchJvmAcrossSamples(String id) throws Exception {
         var suite = ComparisonSuite.named(id);
         Path classes = compileFixture(suite);
@@ -107,6 +108,15 @@ class BenchmarkComparisonTest {
                 .buildRoot(temporary.resolve("generated")).buildType(BuildType.RELEASE)
                 .timeout(Duration.ofMinutes(5));
         var generated = builder.generate();
+        if (id.equals("game")) {
+            var bodies = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(), suite.fixture());
+            for (String name : List.of("readIndexed", "readRelative"))
+                assertTrue(bodies.get(name).contains("accumulate_floats("), bodies.get(name));
+            for (String name : List.of("writeIndexed", "writeRelative"))
+                assertTrue(bodies.get(name).contains("std::memcpy("), bodies.get(name));
+            assertFalse(bodies.get("translate").contains("std::memcpy("), bodies.get("translate"));
+            assertTrue(bodies.get("translate").contains("store_offset_floats("), bodies.get("translate"));
+        }
         if (id.equals("access")) {
             var bodies = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(), suite.fixture());
             for (String name : List.of("getBytes", "putBytes", "getFloats", "sumFloats")) {
@@ -125,8 +135,9 @@ class BenchmarkComparisonTest {
         var selection = new Properties();
         selection.setProperty("cases", id + ":.*");
         var operations = BenchmarkScores.cases(selection).stream().map(BenchmarkScores.Case::operation).distinct().toList();
-        int size = 65, rounds = 7;
-        String floatChecksum = null;
+        int size = id.equals("game") ? 257 : 65;
+        int rounds = 7;
+        var checksums = new HashMap<String, String>();
         for (String operation : operations) {
             // Check thread teardown across repeated joins and fresh processes.
             boolean handoff = operation.equals("worker-handoff");
@@ -138,10 +149,7 @@ class BenchmarkComparisonTest {
             assertEquals(0, reference.exitCode(), reference.text());
             var expected = BenchmarkScores.parseChecksums(reference.text(), operation, size, rounds, samples);
             assertEquals(1, expected.stream().distinct().count(), operation);
-            if (operation.startsWith("float-")) {
-                if (floatChecksum == null) floatChecksum = expected.getFirst();
-                assertEquals(floatChecksum, expected.getFirst(), operation);
-            }
+            checksums.put(operation, expected.getFirst());
             for (Path program : List.of(nativeApp, cpp)) {
                 var nativeCommand = new ArrayList<>(List.of(program.toString()));
                 nativeCommand.addAll(arguments);
@@ -155,6 +163,41 @@ class BenchmarkComparisonTest {
                 }
             }
         }
+        if (id.equals("access")) {
+            assertEquals(checksums.get("float-get"), checksums.get("float-sum"));
+            assertEquals(checksums.get("float-get"), checksums.get("float-array-cast"));
+        }
+        if (id.equals("game")) {
+            assertEquals(12, checksums.size());
+            assertEquals(checksums.get("particles-soa"), checksums.get("particles-packed"));
+            assertEquals(checksums.get("write-indexed"), checksums.get("write-relative"));
+            assertEquals(checksums.get("read-indexed"), checksums.get("read-relative"));
+            assertEquals(tileChecksum(size, rounds, false), checksums.get("histogram"));
+            assertEquals(tileChecksum(size, rounds, true), checksums.get("counting-sort"));
+        }
+    }
+
+    // Sort (tile, original index) pairs independently of the benchmark's
+    // scatter loop. The low bits make instability observable for tied keys.
+    private static String tileChecksum(int size, int rounds, boolean sort) {
+        int[] tiles = new int[size];
+        Arrays.setAll(tiles, i -> (i * 73 + (i / 16) * 19 + 13) & 255);
+        int[] keys = new int[size];
+        int[] counts = new int[256];
+        long hash = 0;
+        for (int r = 0; r < rounds; ++r) {
+            tiles[r % size] = r & 255;
+            Arrays.fill(counts, 0);
+            for (int tile : tiles) ++counts[tile];
+            Arrays.setAll(keys, i -> (tiles[i] << 16) | i);
+            Arrays.sort(keys);
+            hash += sort ? (keys[r % size] & 65535) : counts[r & 255];
+        }
+        if (sort) Arrays.parallelPrefix(counts, Integer::sum);
+        for (int count : counts) hash = hash * 31 + count;
+        if (sort)
+            for (int key : keys) hash = hash * 31 + (key & 65535);
+        return Long.toString(hash & Long.MAX_VALUE);
     }
 
     private void checkAlgorithm(List<String> program, String operation) throws Exception {
