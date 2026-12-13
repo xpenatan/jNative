@@ -4353,7 +4353,7 @@ final class ReadableMethodEmitter {
 
         private void writeGuardedLoop(Writer out, int indent, boolean invert, LoopGuard guard,
                                       boolean initialTestSatisfied, CountedLoop counted) {
-            // The range proof establishes a unit induction step, stable limit,
+            // The range proof establishes a positive induction step, stable limit,
             // representable final counter and a bounded body on every path.
             // Rows loaded inside the body never survive the poll at a chunk boundary.
             String end = out.name("chunk_end");
@@ -4362,12 +4362,16 @@ final class ReadableMethodEmitter {
             out.line(indent + 1, "loop_safepoints.poll();");
             out.line(indent + 1, "const std::int32_t " + end
                     + " = static_cast<std::int32_t>(std::min<std::int64_t>(static_cast<std::int64_t>("
-                    + guard.counter.read() + ") + 64LL, " + guard.end + "));");
+                    + guard.counter.read() + ") + " + 64 * guard.step + "LL, " + guard.end + "));");
             boolean headerUpdate = out.canMoveUpdate(counted);
             ArrayCursor cursor = headerUpdate ? out.arrayCursor(guard, counted, indent + 1) : null;
             Local sum = cursor == null ? null : cursor.prefixAccumulator(loop, counted);
             FloatIntSum reduction = headerUpdate && cursor == null ? out.floatIntSum(loop, guard, counted) : null;
-            if(reduction != null) {
+            String transfer = headerUpdate ? out.floatTransfer(loop, guard, counted, end) : null;
+            if(transfer != null) {
+                out.line(indent + 1, transfer);
+                out.line(indent + 1, guard.counter.name + " = " + end + ";");
+            } else if(reduction != null) {
                 Local accumulator = reduction.accumulator;
                 out.line(indent + 1, accumulator.name + " = ::jnative::sum_float_as_int(" + accumulator.read()
                         + ", " + reduction.source + ", " + end + " - " + guard.counter.read() + ");");
@@ -4533,11 +4537,11 @@ final class ReadableMethodEmitter {
     private record ArrayRange(long mask, List<StridedRange> spans, boolean counterOnly) {
     }
 
-    private record LoopRangePlan(Affine counter, Affine limit, Value lengthArray, boolean inclusive,
+    private record LoopRangePlan(Affine counter, Affine limit, Value lengthArray, boolean inclusive, long step,
                                  Map<ArrayViewKey, ArrayRange> arrays) {
     }
 
-    private record LoopGuard(String condition, Set<ArrayViewKey> arrays, Local counter, String end) {
+    private record LoopGuard(String condition, Set<ArrayViewKey> arrays, Local counter, String end, long step) {
     }
 
     private record IndexedLoop(MethodInsnNode call, IndexedBufferAccess access, String pointer, LoopGuard guard) {}
@@ -4773,7 +4777,7 @@ final class ReadableMethodEmitter {
                 }
             }
         }
-        // Reject inner cycles, early exits and paths without a proven unit induction step.
+        // Reject inner cycles and early exits. All backedges must agree on the step.
         if(processed != pending.size() || backedge == null) return null;
         backedge.ranges.addAll(accesses);
         return backedge;
@@ -4804,10 +4808,12 @@ final class ReadableMethodEmitter {
         Value testedLimit = condition.values.get(1).canonical();
         Value lengthArray = testedLimit.inline && testedLimit.expression.arrayLength
                 ? testedLimit.expression.values.getFirst() : null;
-        if (!unitLocal(counter) || limit == null && lengthArray == null
-                || limit != null && !limit.terms.isEmpty() && !unitLocal(limit)) return null;
+        if (!unitLocal(counter) || limit == null && lengthArray == null) return null;
         RangeState body = loopRanges(loop);
-        if (body == null || !Long.valueOf(1).equals(body.stride(counter))) return null;
+        Long step = body == null ? null : body.stride(counter);
+        if (step == null || step <= 0) return null;
+        // A bound such as row + width - 1 is invariant only if the body
+        // leaves every contributing local unchanged.
         if (limit != null && limit.terms.keySet().stream().anyMatch(body.locals::containsKey)) return null;
 
         Map<ArrayViewKey, List<AccessRange>> accesses = new LinkedHashMap<>();
@@ -4822,7 +4828,7 @@ final class ReadableMethodEmitter {
         if (accesses.isEmpty()) return null;
         Map<ArrayViewKey, ArrayRange> arrays = new LinkedHashMap<>();
         accesses.forEach((array, ranges) -> arrays.put(array, arrayRange(body, counter, ranges)));
-        return new LoopRangePlan(counter, limit, lengthArray, comparison.equals("<="), arrays);
+        return new LoopRangePlan(counter, limit, lengthArray, comparison.equals("<="), step, arrays);
     }
 
     private static boolean unitLocal(Affine affine) {
@@ -4911,8 +4917,9 @@ final class ReadableMethodEmitter {
             return activeBuffer != null && step.expression.receiverCheck == activeBuffer.call;
         }
 
-        // A single direct accessor on the induction variable can share a range
-        // check. No other thread, callback or field access may change the view.
+        // A single accessor runs exactly once per iteration. A relative access
+        // advances a local cursor, an absolute access must use the counter.
+        // No other thread, callback or field access may change the view.
         IndexedLoop indexedLoop(Loop loop, CountedLoop counted, LoopGuard range) {
             if(bufferCalls.isEmpty() || !canMoveUpdate(counted) || counted.update.expression.incrementAmount != 1
                     || !backend.singleEntryThread() || loop.members.size() != 2 || !boundedLoopBody(loop, true))
@@ -4921,7 +4928,7 @@ final class ReadableMethodEmitter {
             String end;
             Set<ArrayViewKey> arrays;
             if(range != null) {
-                if(range.condition != null || range.counter != counter) return null;
+                if(range.condition != null || range.counter != counter || range.step != 1) return null;
                 end = range.end;
                 arrays = range.arrays;
             } else {
@@ -4941,7 +4948,7 @@ final class ReadableMethodEmitter {
                     AbstractInsnNode instruction = instructions.get(i);
                     if(instruction instanceof FieldInsnNode || instruction.getOpcode() == ASTORE) return null;
                     if(!(instruction instanceof MethodInsnNode candidate)) continue;
-                    if(call != null || !bufferCalls.containsKey(candidate)) return null;
+                    if(member == loop.header || call != null || !bufferCalls.containsKey(candidate)) return null;
                     access = IndexedBufferAccess.verified(program, candidate);
                     if(access == null || access.write && (i + 1 >= member.end || instructions.get(i + 1).getOpcode() != POP))
                         return null;
@@ -4951,18 +4958,64 @@ final class ReadableMethodEmitter {
             if(call == null) return null;
             Expr expression = bufferCalls.get(call);
             Value buffer = expression.values.getFirst().canonical();
-            Value index = expression.values.get(1).canonical();
-            if(!buffer.inline || buffer.expression == null || buffer.expression.directLocal == null
-                    || !index.inline || index.expression == null || index.expression.directLocal != counter)
-                return null;
-            String pointer = name(buffer.expression.directLocal.name + "_data");
-            String condition = "auto* " + pointer + " = " + access.guard(buffer.code(), counter.read(), end);
-            return new IndexedLoop(call, access, pointer, new LoopGuard(condition, arrays, counter, end));
+            if(!buffer.inline || buffer.expression == null || buffer.expression.directLocal == null) return null;
+            if(!access.relative && !reads(expression.values.get(1), counter)) return null;
+            String pointer = name(buffer.expression.directLocal.name + (access.relative ? "_cursor" : "_data"));
+            String condition = access.guard(pointer, buffer.code(), counter.read(), end);
+            return new IndexedLoop(call, access, pointer, new LoopGuard(condition, arrays, counter, end, 1));
         }
 
         private String increment(CountedLoop counted) {
             Step update = counted.update;
             return (update.expression.incrementAmount > 0 ? "++" : "--") + update.local.name;
+        }
+
+        // Only a complete transfer between a confined array and a disjoint
+        // direct view can advance the cursor by the whole chunk at once.
+        String floatTransfer(Loop loop, LoopGuard guard, CountedLoop counted, String end) {
+            if(activeBuffer == null || activeBuffer.access.element != 'F' || guard.arrays.size() != 1)
+                return null;
+            ArrayViewKey array = guard.arrays.iterator().next();
+            if(!array.confined || !array.element.equals("float")) return null;
+            Block body = loop.header.yes == loop.exit ? loop.header.no : loop.header.yes;
+            List<Step> steps = body.steps;
+            if(steps.size() < 4 || steps.size() > 5 || steps.getLast() != counted.update) return null;
+            String index = guard.counter.read();
+            String count = end + " - " + index;
+            String elements = arrayViews.get(array) + ".address_unchecked(" + index + ")";
+            String bytes = activeBuffer.access.relative
+                    ? activeBuffer.pointer + ".take_floats(" + count + ")"
+                    : activeBuffer.pointer + " + " + index + " * sizeof(float)";
+            ArrayCursor cursor = new ArrayCursor(array, guard.counter, elements);
+            Step source = steps.getFirst(), store = steps.get(steps.size() - 2);
+            if(store.kind != Kind.EFFECT || source.kind == Kind.LET && source.value.shared) return null;
+            if(activeBuffer.access.write) {
+                // dst.put([i,] array[i]) or dst.put([i,] array[i] + offset)
+                if(steps.size() != 4 || !checkedByBufferGuard(steps.get(1)) || source.kind != Kind.LET
+                        || store.expression.generatedCall != activeBuffer.call
+                        || store.expression.values.getLast().canonical() != source.value) return null;
+                if(cursor.access(source.expression, false))
+                    return "std::memcpy(" + bytes + ", " + elements + ", (" + count + ") * sizeof(float));";
+                Expr add = source.expression;
+                if(add.integerOperation != FADD || !cursor.access(inlined(add.values.getFirst()), false)) return null;
+                Expr offset = inlined(add.values.getLast());
+                if(offset == null || offset.directLocal == null) return null;
+                return "::jnative::buffer_detail::store_offset_floats(" + bytes + ", " + elements + ", "
+                        + offset.directLocal.read() + ", " + count + ");";
+            }
+            Step load = steps.get(steps.size() - 3);
+            if(load.kind != Kind.LET || load.value.shared || load.expression.generatedCall != activeBuffer.call
+                    || !checkedByBufferGuard(steps.get(steps.size() - 4)) || !cursor.access(store.expression, true))
+                return null;
+            Value stored = store.expression.values.getLast();
+            if(steps.size() == 4 && stored.canonical() == load.value)
+                return "std::memcpy(" + elements + ", " + bytes + ", (" + count + ") * sizeof(float));";
+            // array[i] += src.get([i])
+            Expr add = inlined(stored);
+            if(steps.size() != 5 || source.kind != Kind.LET || !cursor.access(source.expression, false)
+                    || add == null || add.integerOperation != FADD || add.values.getFirst().canonical() != source.value
+                    || add.values.getLast().canonical() != load.value) return null;
+            return "::jnative::buffer_detail::accumulate_floats(" + elements + ", " + bytes + ", " + count + ");";
         }
 
         // Only integer accumulation of individual Java (int) conversions is
@@ -5316,27 +5369,40 @@ final class ReadableMethodEmitter {
             ArrayViewKey limitArray = plan.lengthArray == null ? null : cachedArrayView(plan.lengthArray);
             String cachedLength = arrayLengths.get(limitArray);
             if (plan.limit == null && cachedLength == null) return null;
-            String limit = plan.limit != null ? plan.limit.code() : "static_cast<std::int64_t>(" + cachedLength + ")";
             Map<ArrayViewKey, ArrayRange> arrays = new LinkedHashMap<>(plan.arrays);
             arrays.keySet().removeIf(array -> !arrayViews.containsKey(array) || uncheckedArrayViews.contains(array));
             if (arrays.isEmpty()) return null;
 
             Local counter = plan.counter.terms.keySet().iterator().next();
             ArrayRange lengthRange = arrays.get(limitArray);
-            if (!plan.inclusive && cachedLength != null && arrays.size() == 1
+            if (plan.step == 1 && !plan.inclusive && cachedLength != null && arrays.size() == 1
                     && lengthRange != null && lengthRange.counterOnly) {
                 // A unit increment below a stable array length cannot wrap.
                 String condition = startsNonnegative(loop, counter) ? null : counter.read() + " >= 0";
-                return new LoopGuard(condition, arrays.keySet(), counter, limit);
+                return new LoopGuard(condition, arrays.keySet(), counter, cachedLength, 1);
             }
 
+            String limit;
+            if (plan.limit == null) limit = "static_cast<std::int64_t>(" + cachedLength + ")";
+            else if (plan.limit.terms.isEmpty() || unitLocal(plan.limit)) limit = plan.limit.code();
+            else {
+                // Reuse the original Java int expression, including wraparound.
+                limit = name("range_limit");
+                line(indent, "const std::int64_t " + limit + " = "
+                        + loop.header.condition.expression.values.get(1).code() + ";");
+            }
             String end = limit + (plan.inclusive ? " + 1LL" : "");
             String count = name("range_iterations");
-            line(indent, "const std::int64_t " + count + " = " + limit + " - " + plan.counter.code()
-                    + (plan.inclusive ? " + 1LL" : "") + ";");
+            // Round up the trip count for interleaved records. Prove both the
+            // final counter (which may overshoot the limit) and every lane.
+            String distance = limit + " - " + plan.counter.code() + (plan.inclusive ? " + 1LL" : "");
+            String iterations = plan.step == 1 ? distance
+                    : "(" + distance + " + " + (plan.step - 1) + "LL) / " + plan.step + "LL";
+            line(indent, "const std::int64_t " + count + " = " + iterations + ";");
             var guards = new ArrayList<String>();
             guards.add(count + " > 0 && " + count + " <= INT32_MAX");
-            guards.add(plan.counter.code() + " + " + count + " <= INT32_MAX");
+            String advance = plan.step == 1 ? count : count + " * " + plan.step + "LL";
+            guards.add(plan.counter.code() + " + " + advance + " <= INT32_MAX");
             arrays.forEach((array, range) -> {
                 String view = arrayViews.get(array);
                 if (range.mask >= 0) guards.add(view + ".covers(0LL, " + range.mask + "LL)");
@@ -5349,7 +5415,7 @@ final class ReadableMethodEmitter {
             line(indent, "const bool " + valid + " =");
             for (int i = 0; i < guards.size(); ++i)
                 line(indent + 1, guards.get(i) + (i + 1 == guards.size() ? ";" : " &&"));
-            return new LoopGuard(valid, arrays.keySet(), counter, end);
+            return new LoopGuard(valid, arrays.keySet(), counter, end, plan.step);
         }
 
         void beginParameterArrayViews(int indent) {

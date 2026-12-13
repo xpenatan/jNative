@@ -22,6 +22,19 @@ class IndexedBufferLoopsTest {
             assertTrue(body.contains("platform_"), body);
         }
         assertFalse(bodies.get("changing").contains("indexed_data<"));
+        assertTrue(bodies.get("accumulate").contains("accumulate_floats("), bodies.get("accumulate"));
+        assertFalse(bodies.get("accumulatePublished").contains("accumulate_floats("));
+        assertTrue(bodies.get("translate").contains("store_offset_floats("), bodies.get("translate"));
+        assertFalse(bodies.get("subtract").contains("accumulate_floats("), bodies.get("subtract"));
+        String copies = bodies.get("relativeFloats");
+        assertTrue(copies.contains("std::memcpy(buffer_cursor.take_floats("), copies);
+        assertTrue(copies.contains("std::memcpy(output_elements.address_unchecked("), copies);
+        for (String name : List.of("putBytes", "readBytes", "getFloats", "putFloats", "readFailing", "writeFailing")) {
+            String body = bodies.get(name);
+            assertTrue(body.contains("buffer_detail::RelativeSpan<"), body);
+            assertTrue(body.contains("loop_safepoints.poll()"), body);
+            assertTrue(body.contains("platform_"), body);
+        }
         for (String name : List.of("sumInts", "sumWrapped")) {
             String body = bodies.get(name);
             assertTrue(body.contains("::jnative::sum_float_as_int("), body);
@@ -38,6 +51,9 @@ class IndexedBufferLoopsTest {
         Files.writeString(source, """
                 import java.nio.ByteBuffer;
                 public class ConcurrentBuffer {
+                    static void relative(ByteBuffer target, int length) {
+                        for (int i = 0; i < length; ++i) target.put((byte) i);
+                    }
                     static void fill(ByteBuffer target, int length) {
                         for (int i = 0; i < length; ++i) target.put(i, (byte) i);
                     }
@@ -46,6 +62,7 @@ class IndexedBufferLoopsTest {
                         Thread worker = new Thread(() -> target.limit(1));
                         worker.start();
                         fill(target, 128);
+                        relative(target, 128);
                         worker.join();
                     }
                 }
@@ -54,8 +71,10 @@ class IndexedBufferLoopsTest {
         ProcessHarness.javac(source, classes, 17);
         var generated = ProcessHarness.behavioralBuilder().classpath(classes).mainClass("ConcurrentBuffer")
                 .buildRoot(temporary.resolve("out")).buildType(BuildType.RELEASE).generate();
-        var body = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(),
-                "ConcurrentBuffer").get("fill");
+        var methods = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(),
+                "ConcurrentBuffer");
+        var body = methods.get("fill");
+        assertFalse(methods.get("relative").contains("RelativeSpan<"));
         assertFalse(body.contains("indexed_data<"), body);
         assertTrue(body.contains("platform_ByteBuffer_put_"), body);
     }

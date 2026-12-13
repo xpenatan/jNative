@@ -9,21 +9,27 @@ import org.objectweb.asm.tree.MethodInsnNode;
 
 import static org.objectweb.asm.Opcodes.INVOKEVIRTUAL;
 
-/** Only the four built-in absolute accessors have the indexed_data contract. */
+/** Built-in one-element accessors eligible for a single range check. */
 enum IndexedBufferAccess {
-    BYTE_READ('B', false, "load_byte"),
-    BYTE_WRITE('B', true, "store_byte"),
-    FLOAT_READ('F', false, "load_float"),
-    FLOAT_WRITE('F', true, "store_float");
+    BYTE_READ('B', false, false),
+    BYTE_WRITE('B', true, false),
+    FLOAT_READ('F', false, false),
+    FLOAT_WRITE('F', true, false),
+    NEXT_BYTE_READ('B', false, true),
+    NEXT_BYTE_WRITE('B', true, true),
+    NEXT_FLOAT_READ('F', false, true),
+    NEXT_FLOAT_WRITE('F', true, true);
 
     final char element;
     final boolean write;
+    final boolean relative;
     final String helper;
 
-    IndexedBufferAccess(char element, boolean write, String helper) {
+    IndexedBufferAccess(char element, boolean write, boolean relative) {
         this.element = element;
         this.write = write;
-        this.helper = helper;
+        this.relative = relative;
+        this.helper = (write ? "store_" : "load_") + (element == 'F' ? "float" : "byte");
     }
 
     static IndexedBufferAccess verified(Program program, MethodInsnNode call) {
@@ -33,6 +39,10 @@ enum IndexedBufferAccess {
             case "java/nio/ByteBuffer.put(IB)Ljava/nio/ByteBuffer;" -> BYTE_WRITE;
             case "java/nio/FloatBuffer.get(I)F" -> FLOAT_READ;
             case "java/nio/FloatBuffer.put(IF)Ljava/nio/FloatBuffer;" -> FLOAT_WRITE;
+            case "java/nio/ByteBuffer.get()B" -> NEXT_BYTE_READ;
+            case "java/nio/ByteBuffer.put(B)Ljava/nio/ByteBuffer;" -> NEXT_BYTE_WRITE;
+            case "java/nio/FloatBuffer.get()F" -> NEXT_FLOAT_READ;
+            case "java/nio/FloatBuffer.put(F)Ljava/nio/FloatBuffer;" -> NEXT_FLOAT_WRITE;
             default -> null;
         };
         if (access == null) return null;
@@ -46,12 +56,16 @@ enum IndexedBufferAccess {
                 ? access : null;
     }
 
-    String guard(String receiver, String start, String end) {
-        return "::jnative::buffer_detail::indexed_data<'" + element + "', " + write
-                + ">(" + receiver + ", " + start + ", " + end + ")";
+    String guard(String name, String receiver, String start, String end) {
+        String types = "<'" + element + "', " + write + ">";
+        String arguments = receiver + ", " + start + ", " + end;
+        if (relative)
+            return "::jnative::buffer_detail::RelativeSpan" + types + " " + name + "{" + arguments + "}";
+        return "auto* " + name + " = ::jnative::buffer_detail::indexed_data" + types + "(" + arguments + ")";
     }
 
     String render(String data, List<String> operands) {
+        if (relative) return data + "." + helper + "(" + String.join(", ", operands) + ")";
         return "::jnative::buffer_detail::" + helper + "(" + data + ", " + String.join(", ", operands) + ")";
     }
 }

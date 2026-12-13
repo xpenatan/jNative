@@ -26,7 +26,8 @@ public final class BufferExample {
     }
 
     private static void write(FloatBuffer target, int[] values) {
-        for (int i = 0; i < values.length; ++i) target.put(i, values[i]);
+        for (int i = 0; i < values.length; ++i) target.put(values[i]);
+        target.flip();
     }
 
     private static long wholeDistanceSum(FloatBuffer source, int count) {

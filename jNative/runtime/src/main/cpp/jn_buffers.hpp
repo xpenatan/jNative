@@ -83,6 +83,84 @@ inline float load_float(const std::uint8_t* data, std::int32_t index) {
 inline void store_float(std::uint8_t* data, std::int32_t index, float value) {
     std::memcpy(data + index * sizeof(float), &value, sizeof(float));
 }
+
+// A single-entry loop can keep the cursor local until the view is observable
+// again. Commit only completed accesses, including when another operation in
+// the loop throws. Moving forward never invalidates an existing mark.
+template<char Kind, bool Write>
+class RelativeSpan {
+    ByteBuffer* buffer_ = nullptr;
+    std::uint8_t* data_ = nullptr;
+    std::int32_t position_ = 0;
+public:
+    RelativeSpan(Object* receiver, std::int32_t first, std::int32_t end) {
+        if (first < 0 || first >= end) return;
+        auto* data = indexed_data<Kind, Write>(receiver, 0, end - first);
+        if (!data) return;
+        auto* buffer = static_cast<ByteBuffer*>(receiver);
+        const auto position = buffer->position.get();
+        if (position < 0 || position > buffer->limit.get() - (end - first)) return;
+        buffer_ = buffer;
+        data_ = data;
+        position_ = position;
+    }
+    RelativeSpan(const RelativeSpan&) = delete;
+    RelativeSpan& operator=(const RelativeSpan&) = delete;
+    explicit operator bool() const { return buffer_ != nullptr; }
+    ~RelativeSpan() {
+        if (buffer_) buffer_->position.set(position_);
+    }
+    float load_float() { return buffer_detail::load_float(data_, position_++); }
+    void store_float(float value) { buffer_detail::store_float(data_, position_++, value); }
+    std::int32_t load_byte() { return buffer_detail::load_byte(data_, position_++); }
+    void store_byte(std::int32_t value) { buffer_detail::store_byte(data_, position_++, value); }
+    std::uint8_t* take_floats(std::int32_t count) {
+        static_assert(Kind == 'F', "A float transfer requires a float view");
+        auto* first = data_ + position_ * sizeof(float);
+        position_ += count;
+        return first;
+    }
+};
+
+// Add independent elements of a native-order direct view to a disjoint
+// float array. Preserve the order of additions to each array element.
+inline void accumulate_floats(float* target, const std::uint8_t* source, std::int32_t count) {
+    std::int32_t i = 0;
+#if defined(__x86_64__) || defined(_M_X64)
+    for (; i + 4 <= count; i += 4) {
+        __m128 values;
+        std::memcpy(&values, source + i * sizeof(float), sizeof(values));
+        _mm_storeu_ps(target + i, _mm_add_ps(_mm_loadu_ps(target + i), values));
+    }
+#elif defined(__ARM_NEON)
+    for (; i + 4 <= count; i += 4) {
+        float32x4_t values;
+        std::memcpy(&values, source + i * sizeof(float), sizeof(values));
+        vst1q_f32(target + i, vaddq_f32(vld1q_f32(target + i), values));
+    }
+#endif
+    for (; i < count; ++i) target[i] += load_float(source, i);
+}
+
+// Add a loop-invariant offset on the way from the array to the direct view.
+inline void store_offset_floats(std::uint8_t* target, const float* source, float offset, std::int32_t count) {
+    std::int32_t i = 0;
+#if defined(__x86_64__) || defined(_M_X64)
+    const __m128 delta = _mm_set1_ps(offset);
+    for (; i + 4 <= count; i += 4) {
+        const __m128 values = _mm_add_ps(_mm_loadu_ps(source + i), delta);
+        std::memcpy(target + i * sizeof(float), &values, sizeof(values));
+    }
+#elif defined(__ARM_NEON)
+    const float32x4_t delta = vdupq_n_f32(offset);
+    for (; i + 4 <= count; i += 4) {
+        const float32x4_t values = vaddq_f32(vld1q_f32(source + i), delta);
+        std::memcpy(target + i * sizeof(float), &values, sizeof(values));
+    }
+#endif
+    for (; i < count; ++i) store_float(target, i, source[i] + offset);
+}
+
 template<class T> T reverse_bytes(T value) {
     T result = 0;
     for (std::size_t byte = 0; byte < sizeof(T); ++byte) {

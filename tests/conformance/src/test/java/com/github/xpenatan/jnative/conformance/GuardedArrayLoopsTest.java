@@ -1,6 +1,7 @@
 package com.github.xpenatan.jnative.conformance;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.xpenatan.jnative.BuildType;
@@ -30,6 +31,49 @@ class GuardedArrayLoopsTest {
                         import java.util.Arrays;
                         public class Ranges {
                             static volatile boolean done;
+                            static void packed(int[] records) {
+                                for (int i = 0; i < records.length; i += 4) {
+                                    records[i] += records[i + 2];
+                                    records[i + 1] += records[i + 3];
+                                }
+                            }
+                            static int everyThird(int[] values, int first, int last) {
+                                int i = first;
+                                for (; i <= last; i += 3) values[i - first]++;
+                                return i;
+                            }
+                            static void row(int[] values, int first, int count) {
+                                for (int i = first; i < first + count; ++i) values[i - first]++;
+                            }
+                            static void shrinking(int[] values, int first, int count) {
+                                for (int i = first; i < first + count; ++i) {
+                                    values[i - first]++;
+                                    --count;
+                                }
+                            }
+                            static void rows() {
+                                int[] values = new int[4];
+                                row(values, -1, 4);
+                                shrinking(values, 3, 4);
+                                row(values, Integer.MAX_VALUE - 1, 4);
+                                System.out.println(Arrays.toString(values));
+                                try { row(values, Integer.MIN_VALUE, -1); }
+                                catch (ArrayIndexOutOfBoundsException expected) { System.out.println(Arrays.toString(values)); }
+                            }
+                            static void strides() {
+                                for (int size : new int[] {0, 1, 3, 4, 5, 255, 256, 257, 260, 263}) {
+                                    int[] values = new int[size];
+                                    for (int i = 0; i < size; ++i) values[i] = i;
+                                    try { packed(values); }
+                                    catch (ArrayIndexOutOfBoundsException expected) { System.out.println("partial"); }
+                                    System.out.println(Arrays.toString(values));
+                                    System.out.println(everyThird(values, -2, size - 3));
+                                    System.out.println(Arrays.toString(values));
+                                }
+                                int[] one = {0};
+                                try { everyThird(one, Integer.MAX_VALUE - 1, Integer.MAX_VALUE - 1); }
+                                catch (ArrayIndexOutOfBoundsException expected) { System.out.println("wrap " + one[0]); }
+                            }
                             static void interleave(float[] x, float[] y, float[] target, int offset, int count) {
                                 int position = offset;
                                 for (int i = 0; i < count; i++) {
@@ -101,6 +145,8 @@ class GuardedArrayLoopsTest {
                                 System.out.println(Arrays.toString(target));
                             }
                             public static void main(String[] args) throws Exception {
+                                strides();
+                                rows();
                                 float[] values = {1, 2, 3, 4};
                                 observe(null, null, null, -1, 0);
                                 observe(null, null, null, 0, -1);
@@ -183,6 +229,14 @@ class GuardedArrayLoopsTest {
                         .buildType(buildType);
         var generated = builder.generate();
         var methods = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(), "Ranges");
+        assertFalse(methods.get("shrinking").contains("range_limit"), methods.get("shrinking"));
+        for (String name : List.of("packed", "everyThird", "row")) {
+            String body = methods.get(name);
+            assertTrue(body.contains(".covers("), body);
+            assertTrue(body.contains(".set_unchecked("), body);
+            assertTrue(body.contains("loop_safepoints.poll()"), body);
+            assertTrue(body.contains("} else {"), body);
+        }
         String interleave = methods.get("interleave");
         assertTrue(interleave.contains(".covers("), interleave);
         assertTrue(interleave.contains(".get_unchecked("), interleave);
