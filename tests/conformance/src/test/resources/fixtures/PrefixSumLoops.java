@@ -28,8 +28,9 @@ public class PrefixSumLoops {
 
     static volatile int[] external;
 
-    static void shared(int count) {
+    static void observed(int count) {
         int[] values = new int[count];
+        values[0] = 123;
         external = values;
         int sum = 23;
         for (int i = 0; i < values.length; ++i) {
@@ -52,6 +53,6 @@ public class PrefixSumLoops {
 
     public static void main(String[] args) {
         for (int n : new int[] {0, 1, 2, 3, 4, 5, 63, 64, 65, 127, 128, 131, 1025}) run(n);
-        shared(67);
+        observed(67);
     }
 }

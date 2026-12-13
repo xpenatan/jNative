@@ -15,7 +15,11 @@ class PrefixSumLoopsTest {
         String scan = bodies.get("scan");
         assertTrue(scan.contains("::jnative::prefix_sum_i32("), scan);
         assertTrue(scan.contains("loop_safepoints.poll()"), scan);
-        for (String name : List.of("subtract", "withSideEffect", "shared")) {
+        String observed = bodies.get("observed");
+        assertTrue(observed.contains("::external.set(") && observed.contains("::external.get("), observed);
+        assertTrue(observed.contains("::jnative::prefix_sum_i32("), observed);
+        assertTrue(observed.contains("loop_safepoints.poll()"), observed);
+        for (String name : List.of("subtract", "withSideEffect")) {
             String body = bodies.get(name);
             assertFalse(body.contains("prefix_sum_i32("), body);
         }

@@ -1,5 +1,6 @@
 package com.github.xpenatan.jnative.conformance;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -28,5 +29,7 @@ class WriteOnlyArrayRootsTest {
         var bodies = ProcessHarness.compareLoopFixture(temporary, "WorkerArrayRoot");
         String body = bodies.get("publish");
         assertTrue(body.contains("::jnative::new_array("), body);
+        assertTrue(body.contains("::shared.set("), body);
+        assertFalse(body.contains("::jnative::prefix_sum_i32("), body);
     }
 }
