@@ -288,7 +288,7 @@ void allocator_contracts() {
         for (auto required : {stride / 2 + sizeof(void*) + 1, compact, compact + 1,
                               intermediate, intermediate + 1, stride}) {
             auto block = managed_allocate(required - sizeof(void*));
-            const auto expected = stride <= 16384 && required <= compact ? compact
+            const auto expected = stride <= 2048 && required <= compact ? compact
                     : required <= intermediate ? intermediate : stride;
             require(managed_allocation_size(block) == expected,
                     "Incorrect size class at pooled allocation boundary");
@@ -296,9 +296,18 @@ void allocator_contracts() {
         }
         arena->trim(0);
     }
-    for (std::size_t payload : {512, 1024, 4096, 8192, 16384, 32768, 65536}) {
+    // Compact payloads must fit more slots in a single base page.
+    for (std::size_t payload : {512, 1024}) {
+        void* blocks[28];
+        const int count = payload == 512 ? 28 : 14;
+        for (int i = 0; i < count; ++i) blocks[i] = managed_allocate(payload + 48);
+        require(arena->reserved_bytes() == 16384, "Compact slots exceeded one base page");
+        for (int i = 0; i < count; ++i) managed_deallocate(blocks[i]);
+        arena->trim(0);
+    }
+    for (std::size_t payload : {512, 1024, 2048, 4096, 8192, 16384, 32768, 65536}) {
         auto block = managed_allocate(payload + 48);
-        const auto padding = payload < 16384 ? 64 : payload / 4;
+        const auto padding = payload <= 1024 ? 64 : payload / 4;
         require(managed_allocation_size(block) == payload + padding,
                 "Unexpected padding for a power-of-two array payload");
         managed_deallocate(block);

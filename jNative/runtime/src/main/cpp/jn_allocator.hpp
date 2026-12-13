@@ -66,9 +66,12 @@ class ManagedArena {
     static constexpr std::size_t small_bins = small_limit / 16 + 1;
     // Reuse individual large blocks up to the default allocation working set.
     static constexpr std::size_t pooled_limit = 4 * 1024 * 1024 - sizeof(void*);
-    // Allow one cache line for both headers on power-of-two payloads in
-    // directly swept pages. Retain the wider spacing of queued arrays.
-    static constexpr std::size_t bin_count = small_bins + 3 * 13;
+    static constexpr std::size_t regular_bins = small_bins + 2 * 13;
+    // One cache line for both headers fits more 512- and 1024-byte
+    // payloads per 16 KiB page. Larger pages scale with the stride,
+    // so shrinking those slots does not increase the page capacity.
+    static constexpr std::size_t compact_bins = 2;
+    static constexpr std::size_t bin_count = regular_bins + compact_bins;
     Page* available_[bin_count]{};
     Page* pages_ = nullptr;
     std::atomic<Block*> remote_{nullptr};
@@ -101,15 +104,16 @@ class ManagedArena {
         if (bytes > small_limit) {
             const auto required = bytes + sizeof(Block);
             const auto shift = page_shift(required);
-            bin = small_bins + 3 * (shift - 10);
+            const auto index = shift - 10;
+            bin = small_bins + 2 * index;
             stride = std::size_t(1) << shift;
             const auto compact = stride / 2 + 64;
             const auto intermediate = stride / 2 + stride / 8;
-            if (stride <= page_bytes && required <= compact) stride = compact;
-            else if (required <= intermediate) {
-                ++bin;
-                stride = intermediate;
-            } else bin += 2;
+            if (index < compact_bins && required <= compact) {
+                bin = regular_bins + index;
+                stride = compact;
+            } else if (required <= intermediate) stride = intermediate;
+            else ++bin;
         }
         Page* page = available_[bin];
         if (!page) page = acquire_page(bin, stride);
