@@ -124,6 +124,7 @@ public final class BenchmarkScores {
         if (Boolean.parseBoolean(config.getProperty("profileGc", "false"))) profileGc();
         Files.writeString(output.resolve("metadata.txt"), "StartedUTC=" + started + "\nFinishedUTC=" + Instant.now()
                 + "\nOS=" + System.getProperty("os.name") + " " + System.getProperty("os.version")
+                + "\nArchitecture=" + System.getProperty("os.arch")
                 + "\nJava=" + System.getProperty("java.runtime.version")
                 + "\nProcessesPerVariant=" + pairs + "\nWarmups=3\nSamplesPerProcess=" + SAMPLES
                 + "\nCalibration=" + calibration.enabled() + "\nTargetSampleMillis=" + calibration.targetNanos() / 1_000_000
@@ -517,7 +518,7 @@ public final class BenchmarkScores {
     }
 
     private Result jvm(String main, List<String> arguments) throws Exception {
-        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(),
+        var command = new ArrayList<>(List.of(ProcessHarness.java(),
                 "-cp", classes.toString(), main));
         command.addAll(arguments);
         return process(command, "jvm-verify");
@@ -535,15 +536,23 @@ public final class BenchmarkScores {
     }
 
     private Result execute(Path executable, List<String> arguments, String label, boolean profile) throws Exception {
-        if (!System.getProperty("os.name").startsWith("Windows"))
-            throw new IllegalStateException("This runner currently uses Windows processor affinity.");
+        String mask = affinity(config, arguments.getFirst().startsWith("worker-"));
+        return process(launch(System.getProperty("os.name"), executable, arguments, mask), label, profile);
+    }
+
+    static List<String> launch(String os, Path executable, List<String> arguments, String mask) {
         String path = executable.toString();
-        if (path.matches(".*[&|<>^%\"!\r\n].*")) throw new IllegalArgumentException("Unsupported executable path");
         for (String arg : arguments)
             if (!arg.matches("[a-zA-Z0-9_-]+")) throw new IllegalArgumentException("Invalid benchmark argument");
-        String mask = affinity(config, arguments.getFirst().startsWith("worker-"));
+        if (os.equals("Linux")) {
+            var command = new ArrayList<>(List.of("taskset", "0x" + mask, path));
+            command.addAll(arguments);
+            return command;
+        }
+        if (!os.startsWith("Windows")) throw new IllegalArgumentException("Unsupported benchmark OS " + os);
+        if (path.matches(".*[&|<>^%\"!\r\n].*")) throw new IllegalArgumentException("Unsupported executable path");
         String launch = "start \"\" /b /wait /affinity " + mask + " \"" + path + "\" " + String.join(" ", arguments);
-        return process(List.of("cmd.exe", "/d", "/s", "/c", launch), label, profile);
+        return List.of("cmd.exe", "/d", "/s", "/c", launch);
     }
 
     private Result process(List<String> command, String label) throws Exception {

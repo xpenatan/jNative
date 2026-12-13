@@ -1,0 +1,52 @@
+name: ARM64 benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: JSON array of comparison suites
+        default: '["general","lookup","map-probe","allocation","map-growth","map-iteration","nested-array","runtime-cost","numeric","transfer","algorithms","access","lifecycle","game","simulation"]'
+        type: string
+        required: true
+      cases:
+        description: Operation and size filter within each suite
+        default: '.*'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: ARM64 ${{ matrix.suite }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.suites) }}
+    env:
+      ORG_GRADLE_PROJECT_mavenCentralMirror: https://maven-central.storage-download.googleapis.com/maven2/
+      SUITE: ${{ matrix.suite }}
+      CASES: ${{ inputs.cases }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1
+        with:
+          version: '25.0'
+          distribution: graalvm
+          cache: gradle
+      - name: Compare jNative, GraalVM Native Image and C++ on ARM64
+        run: |
+          uname -m
+          test "$(uname -m)" = aarch64
+          native-image --version
+          c++ --version
+          printf 'nativeImage=%s\n' "$(command -v native-image)" > "$RUNNER_TEMP/comparison.properties"
+          bash ./gradlew :tests:conformance:compareImplementations \
+            "-PcomparisonTools=$RUNNER_TEMP/comparison.properties" \
+            "-PcomparisonSuite=$SUITE" "-PcomparisonCases=$CASES" \
+            -PcomparisonRun=arm64 --max-workers=2 --console=plain --stacktrace

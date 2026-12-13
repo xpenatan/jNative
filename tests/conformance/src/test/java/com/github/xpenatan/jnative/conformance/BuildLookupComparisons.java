@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Properties;
@@ -47,7 +48,8 @@ public final class BuildLookupComparisons {
                     .append(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)))).append('\n');
         }
         Files.writeString(output.resolve("inputs.csv"), hashes);
-        String generator = tools.getProperty("generator", "Visual Studio 18 2026");
+        boolean windows = System.getProperty("os.name").startsWith("Windows");
+        String generator = tools.getProperty("generator", windows ? "Visual Studio 18 2026" : "Unix Makefiles");
         var nativeResult = NativeBuilder.create().classpath(classes).mainClass(main)
                 .buildRoot(output.resolve("jnative")).buildType(BuildType.RELEASE).generator(generator)
                 .cmakeDefine("JNATIVE_IPO", "ON").nativeSymbols(NativeSymbols.NONE)
@@ -78,11 +80,19 @@ public final class BuildLookupComparisons {
             System.out.println("Built matching fixture with the preserved prior runtime; source hashes recorded.");
         }
         Path graal = output.resolve("graal-" + suite);
-        String command = "call " + quote(Path.of(required(tools, "vcvars"))) + " >nul && call "
-                + quote(Path.of(required(tools, "nativeImage")))
-                + " --no-fallback -O3 -march=native --gc=serial -cp " + quote(classes)
-                + " -o " + quote(graal) + " " + main;
-        run(output, List.of("cmd.exe", "/d", "/s", "/c", command), 600);
+        Path nativeImage = Path.of(required(tools, "nativeImage")).toAbsolutePath();
+        var flags = List.of("--no-fallback", "-O3", "-march=native", "--gc=serial");
+        if (windows) {
+            String command = "call " + quote(Path.of(required(tools, "vcvars"))) + " >nul && call "
+                    + quote(nativeImage) + " " + String.join(" ", flags) + " -cp " + quote(classes)
+                    + " -o " + quote(graal) + " " + main;
+            run(output, List.of("cmd.exe", "/d", "/s", "/c", command), 600);
+        } else {
+            var command = new ArrayList<>(List.of(nativeImage.toString()));
+            command.addAll(flags);
+            command.addAll(List.of("-cp", classes.toString(), "-o", graal.toString(), main));
+            run(output, command, 600);
+        }
         System.out.println("Built GraalVM " + suite + " comparator.");
         var config = new Properties();
         config.setProperty("runName", suite + "-" + args[2]);
@@ -90,7 +100,7 @@ public final class BuildLookupComparisons {
         config.setProperty(definition.referenceKey(), classes.toString());
         config.setProperty(suite + ".jNative", nativeResult.executable().toString());
         if (priorExecutable != null) config.setProperty(suite + ".Baseline", priorExecutable.toString());
-        config.setProperty(suite + ".GraalVM", graal + ".exe");
+        config.setProperty(suite + ".GraalVM", windows ? graal + ".exe" : graal.toString());
         config.setProperty("cases", suite + ":.*");
         config.setProperty("pairs", "6");
         config.setProperty("profileGc", "true");

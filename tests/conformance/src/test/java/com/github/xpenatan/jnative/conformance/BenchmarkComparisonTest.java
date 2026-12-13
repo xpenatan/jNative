@@ -41,6 +41,18 @@ class BenchmarkComparisonTest {
     }
 
     @Test
+    void launchesBenchmarksWithTheRequestedProcessorMask() {
+        Path binary = Path.of("native build", "application");
+        var args = List.of("read-relative", "64", "100", "5");
+        assertEquals(List.of("taskset", "0xC", binary.toString(), "read-relative", "64", "100", "5"),
+                BenchmarkScores.launch("Linux", binary, args, "C"));
+        var windows = BenchmarkScores.launch("Windows 11", binary, args, "4");
+        assertEquals("cmd.exe", windows.getFirst());
+        assertTrue(windows.getLast().contains("/affinity 4 \"" + binary + "\" read-relative 64 100 5"));
+        assertThrows(IllegalArgumentException.class, () -> BenchmarkScores.launch("unsupported", binary, args, "4"));
+    }
+
+    @Test
     void fullSelectionContainsAllOwnedSuitesAndCases() {
         var suites = ProjectComparison.selectedSuites("all");
         assertEquals(15, suites.size());

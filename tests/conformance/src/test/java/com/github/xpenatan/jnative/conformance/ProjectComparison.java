@@ -29,8 +29,9 @@ public final class ProjectComparison {
                     "Use compareImplementations -PcomparisonTools=<properties> -PcomparisonRun=<new-name>");
         String suite = args[3];
         selectedSuites(suite);
-        if(!System.getProperty("os.name").startsWith("Windows"))
-            throw new IllegalArgumentException("The comparison runner currently requires Windows/MSVC");
+        boolean windows = System.getProperty("os.name").startsWith("Windows");
+        if(!windows && !System.getProperty("os.name").equals("Linux"))
+            throw new IllegalArgumentException("The comparison runner requires Windows or Linux with taskset");
         if(suite.equals("all")) {
             runAll(args);
             return;
@@ -59,7 +60,7 @@ public final class ProjectComparison {
         }
         if(tools.containsKey("priorRuntime"))
             throw new IllegalArgumentException("Use comparisonBaseline for a prior build; omit priorRuntime");
-        for(String key : new String[]{"vcvars", "nativeImage"}) {
+        for(String key : windows ? List.of("vcvars", "nativeImage") : List.of("nativeImage")) {
             String value = tools.getProperty(key, "");
             if(value.isBlank() || !Files.isRegularFile(Path.of(value)))
                 throw new IllegalArgumentException("Missing installed tool: " + key);
