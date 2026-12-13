@@ -137,6 +137,22 @@ public class NestedReferenceStoreProof {
         loop(source, copied);
         collector.join();
         System.gc();
+        loop(new float[0][], null);
+        loop(copied, copied);
+        float[][] shortTarget = new float[3][];
+        try {
+            loop(source, shortTarget);
+            throw new AssertionError();
+        } catch (ArrayIndexOutOfBoundsException expected) {
+            for (int i = 0; i < shortTarget.length; ++i)
+                if (shortTarget[i] != source[i]) throw new AssertionError();
+        }
+        try {
+            loop(source, null);
+            throw new AssertionError();
+        } catch (NullPointerException expected) {
+            System.out.println("null target");
+        }
         for(int i = 0; i < source.length; i++)
             if(copied[i] != source[i] || copied[i][0] != i) throw new AssertionError();
         System.out.println("verified exceptions=" + failures + " evaluations=" + evaluations + " rows=" + copied.length);

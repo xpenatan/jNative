@@ -62,6 +62,7 @@ class ManagedArena {
         std::size_t bytes;
     };
     static constexpr std::size_t small_limit = 512;
+    static constexpr std::size_t page_bytes = 16384;
     static constexpr std::size_t small_bins = small_limit / 16 + 1;
     // Reuse individual large blocks up to the default allocation working set.
     static constexpr std::size_t pooled_limit = 4 * 1024 * 1024 - sizeof(void*);
@@ -133,13 +134,13 @@ public:
     ManagedArena(const ManagedArena&) = delete;
     ManagedArena& operator=(const ManagedArena&) = delete;
     static void deallocate(void* value) noexcept;
-    // Arrays with the standard delete contract can be swept directly even
-    // on medium pages. Each occupied page holds at most 25 such slots.
-    // Keep custom large objects and allocations outside this heap on queues.
+    // Directly sweep standard arrays up to the base page size. Keep
+    // larger arrays on queues to avoid scanning widely spaced headers.
     static JNATIVE_FORCEINLINE std::size_t adopt(void* value, Heap* heap, bool standard_delete = false) noexcept {
         auto block = static_cast<Block*>(value) - 1;
         auto page = block->page();
-        if (!page || (!standard_delete && page->bin >= small_bins) || page->arena->owner_ != heap) return 0;
+        if (!page || page->arena->owner_ != heap) return 0;
+        if (page->bin >= small_bins && (!standard_delete || page->stride > page_bytes)) return 0;
         block->page_flags |= standard_delete ? 3 : 1;
         return page->stride;
     }

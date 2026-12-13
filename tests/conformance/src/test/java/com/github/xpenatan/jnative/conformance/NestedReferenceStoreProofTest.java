@@ -35,14 +35,19 @@ class NestedReferenceStoreProofTest {
         var generated = builder.generate();
         String cpp = Files.readString(generated.request().generatedSourcesDirectory()
                 .resolve("classes/NestedReferenceStoreProof.cpp"));
-        for(String name : List.of("store", "deep", "leaves", "leafRows", "fieldStore", "nullable", "loop")) {
+        for(String name : List.of("store", "deep", "leaves", "leafRows", "fieldStore", "nullable")) {
             assertTrue(body(cpp, name).contains("reference_set_exact("), name + "\n" + cpp);
             assertFalse(body(cpp, name).contains("::jnative::reference_set("), name + "\n" + cpp);
         }
         for(String name : List.of("unknown", "covariant", "base", "clones", "mixedTargets", "mixedValues", "loopMerge"))
             assertTrue(body(cpp, name).contains("::jnative::reference_set("), name + "\n" + cpp);
         assertFalse(body(cpp, "store").contains("RootFrame<"), cpp);
-        assertTrue(body(cpp, "loop").contains("loop_safepoints.poll()"), cpp);
+        String loop = body(cpp, "loop");
+        assertTrue(loop.contains("loop_safepoints.poll()"), loop);
+        assertTrue(loop.contains("ReferenceArrayView target_elements"), loop);
+        assertTrue(loop.contains("target_elements.set_exact("), loop);
+        assertTrue(loop.contains("target_elements.set_exact_unchecked("), loop);
+        assertFalse(loop.contains("::jnative::reference_set("), loop);
         var result = builder.compile(generated);
         assertEquals(expected, ProcessHarness.run(temporary, List.of(result.executable().toString()),
                 Duration.ofSeconds(60), Map.of("JNATIVE_GC_INTERVAL", "1")));

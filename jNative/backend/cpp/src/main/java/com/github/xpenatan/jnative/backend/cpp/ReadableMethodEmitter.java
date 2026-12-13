@@ -2369,9 +2369,9 @@ final class ReadableMethodEmitter {
                                 String current = "*" + activeArrayCursor.pointer;
                                 return put ? current + " = " + stored : current;
                             }
-                            if(kind != 5 && (kind != 4 || !put) && view != null)
+                            if(kind != 5 && (kind != 4 || !put || exactStore) && view != null)
                                 return view
-                                        + (put ? ".set" : ".get")
+                                        + (exactStore ? ".set_exact" : put ? ".set" : ".get")
                                         + (checkedIndex || uncheckedArrayViews.contains(key) ? "_unchecked(" : "(")
                                         + v.get(1)
                                         + (put ? ", " + stored : "")
@@ -2387,7 +2387,7 @@ final class ReadableMethodEmitter {
                         },
                         put ? kind == 4 && !exactStore ? JavaEffects.REFERENCE_WRITE : JavaEffects.WRITE
                                 : JavaEffects.READ);
-        if(kind != 5 && (kind != 4 || !put)) {
+        if(kind != 5 && (kind != 4 || !put || exactStore)) {
             expression.arrayElement = element;
             expression.arrayStore = put;
         }

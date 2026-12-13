@@ -392,6 +392,7 @@ tasks.register<Test>("platformTest") {
         includeTestsMatching("*WriteOnlyArrayRootsTest")
         includeTestsMatching("*DispatchHandoffRootsTest")
         includeTestsMatching("*NativeMapsTest")
+        includeTestsMatching("*NestedReferenceStoreProofTest")
         includeTestsMatching("*TypeChecksTest")
         includeTestsMatching("*PrefixSumLoopsTest")
         includeTestsMatching("*BenchmarkCalibrationTest")

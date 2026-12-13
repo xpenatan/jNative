@@ -431,9 +431,11 @@ void arena_ownership(Heap& heap) {
         for (int i = 0; i < 34; ++i) {
             auto dead = IntArray::create(256, "[I");
             dead->elements[255].set(47);
-            ReferenceArray::create(4096, "[Ljava/lang/Object;", 0);
+            ReferenceArray::create(1024, "[Ljava/lang/Object;", 0);
         }
-        require(current_thread()->allocation_queue.empty(), "Pooled arrays needed a pointer queue");
+        require(current_thread()->allocation_queue.empty(), "Medium arrays needed a pointer queue");
+        IntArray::create(4096, "[I");
+        require(current_thread()->allocation_queue.size() == 1, "Large array missing from the pointer queue");
         heap.collect();
         require(heap.statistics().first == 1 && kept->elements[255].get() == 91,
                 "Partial array page lost a live slot");

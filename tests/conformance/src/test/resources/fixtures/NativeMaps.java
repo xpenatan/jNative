@@ -339,6 +339,16 @@ public class NativeMaps {
         require(keys.contains(101) && values.contains("again"));
         require(entries.contains(new AbstractMap.SimpleEntry<>(101, "again")));
         require(keys == map.keySet() && values == map.values() && entries == map.entrySet());
+        Iterator<Integer> onlyKey = keys.iterator();
+        Iterator<String> onlyValue = values.iterator();
+        System.gc();
+        require(onlyKey.next() == 101 && onlyValue.next().equals("again"));
+        require(!onlyKey.hasNext() && !onlyValue.hasNext());
+        onlyValue.remove();
+        require(map.isEmpty());
+        try { onlyKey.remove(); throw new AssertionError(); }
+        catch (ConcurrentModificationException expected) { }
+        map.put(101, "again");
         values.clear();
         require(map.isEmpty() && keys.isEmpty());
     }

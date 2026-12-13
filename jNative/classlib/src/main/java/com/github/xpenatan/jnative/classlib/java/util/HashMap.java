@@ -210,12 +210,20 @@ public class HashMap<K, V> extends AbstractMap<K, V>
                     "java/util/HashMap.count:I", "java/util/HashMap.changes:I"})
     private static native void clearNative(HashMap self);
 
-    private abstract class Cursor<T> implements Iterator<T> {
-        int expected = changes;
-        Node<K, V> next = head, last;
+    // A static hierarchy keeps just one reference to the map in each cursor.
+    private abstract static class Cursor<K, V, T> implements Iterator<T> {
+        final HashMap<K, V> owner;
+        int expected;
+        Node<K, V> next, last;
+
+        Cursor(HashMap<K, V> owner) {
+            this.owner = owner;
+            expected = owner.changes;
+            next = owner.head;
+        }
 
         void check() {
-            if(expected != changes) throw new ConcurrentModificationException();
+            if(expected != owner.changes) throw new ConcurrentModificationException();
         }
 
         public boolean hasNext() {
@@ -234,25 +242,37 @@ public class HashMap<K, V> extends AbstractMap<K, V>
         public void remove() {
             check();
             if(last == null) throw new IllegalStateException();
-            HashMap.this.remove(last.key);
+            owner.remove(last.key);
             last = null;
-            expected = changes;
+            expected = owner.changes;
         }
     }
 
-    private final class KeyCursor extends Cursor<K> {
+    private static final class KeyCursor<K, V> extends Cursor<K, V, K> {
+        KeyCursor(HashMap<K, V> owner) {
+            super(owner);
+        }
+
         public K next() {
             return nextNode().key;
         }
     }
 
-    private final class ValueCursor extends Cursor<V> {
+    private static final class ValueCursor<K, V> extends Cursor<K, V, V> {
+        ValueCursor(HashMap<K, V> owner) {
+            super(owner);
+        }
+
         public V next() {
             return nextNode().value;
         }
     }
 
-    private final class EntryCursor extends Cursor<Entry<K, V>> {
+    private static final class EntryCursor<K, V> extends Cursor<K, V, Entry<K, V>> {
+        EntryCursor(HashMap<K, V> owner) {
+            super(owner);
+        }
+
         public Entry<K, V> next() {
             return nextNode();
         }
@@ -269,7 +289,7 @@ public class HashMap<K, V> extends AbstractMap<K, V>
         }
 
         public Iterator<K> iterator() {
-            return new KeyCursor();
+            return new KeyCursor<>(HashMap.this);
         }
 
         public boolean contains(Object key) {
@@ -298,7 +318,7 @@ public class HashMap<K, V> extends AbstractMap<K, V>
         }
 
         public Iterator<V> iterator() {
-            return new ValueCursor();
+            return new ValueCursor<>(HashMap.this);
         }
 
         public void clear() {
@@ -317,7 +337,7 @@ public class HashMap<K, V> extends AbstractMap<K, V>
         }
 
         public Iterator<Entry<K, V>> iterator() {
-            return new EntryCursor();
+            return new EntryCursor<>(HashMap.this);
         }
 
         public void clear() {

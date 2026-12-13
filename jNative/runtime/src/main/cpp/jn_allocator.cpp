@@ -3,7 +3,6 @@
 
 namespace jnative {
 namespace {
-constexpr std::size_t page_bytes = 16384;
 // MSVC's ordinary new supports 16-byte alignment even though max_align_t is
 // only 8-byte aligned. Preserve that guarantee for native object subclasses.
 #if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__)
@@ -38,7 +37,7 @@ ManagedArena::Page* ManagedArena::acquire_page(std::size_t bin, std::size_t stri
     drain_remote();
     Page* page = available_[bin];
     if (!page) {
-        const auto storage_bytes = stride <= 65536 ? std::max(page_bytes, stride * 8)
+        const auto storage_bytes = stride <= 65536 ? std::max(std::size_t{page_bytes}, stride * 8)
                 : sizeof(Page) + (alignment - sizeof(Block)) + stride;
         page = ::new (platform::allocate(storage_bytes)) Page{};
         page->arena = this;
@@ -97,7 +96,7 @@ void ManagedArena::deallocate(void* value) noexcept {
 std::pair<std::size_t, std::size_t> ManagedArena::sweep(bool destroy_all) noexcept {
     std::size_t count = 0, bytes = 0;
     for (auto page = pages_; page; page = page->next) {
-        if (!page->live) continue;
+        if (!page->live || page->stride > page_bytes) continue;
         auto storage = reinterpret_cast<unsigned char*>(page) + sizeof(Page) + (alignment - sizeof(Block));
         for (std::size_t i = 0; i < page->used; ++i, storage += page->stride) {
             auto block = reinterpret_cast<Block*>(storage);
@@ -129,7 +128,7 @@ std::pair<std::size_t, std::size_t> ManagedArena::sweep(bool destroy_all) noexce
 }
 void ManagedArena::clear_marks() noexcept {
     for (auto page = pages_; page; page = page->next) {
-        if (!page->live) continue;
+        if (!page->live || page->stride > page_bytes) continue;
         auto storage = reinterpret_cast<unsigned char*>(page) + sizeof(Page) + (alignment - sizeof(Block));
         for (std::size_t i = 0; i < page->used; ++i, storage += page->stride) {
             auto block = reinterpret_cast<Block*>(storage);

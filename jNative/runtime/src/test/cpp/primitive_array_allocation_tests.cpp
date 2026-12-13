@@ -105,8 +105,8 @@ template<class T, bool Confined = false> void single_allocation(const char* desc
         }
         require(caught && cleaned && heap.statistics().first == 0, "Primitive construction failure leaked its shell");
     }
-    // Pooled arrays need no secondary ownership allocation. A system
-    // array still exercises queue failure after construction.
+    // Small and medium arrays need no secondary ownership allocation.
+    // Large pooled and system arrays still exercise queue failure.
     require(queue.empty() && current_thread()->queued_allocations == 0, "Fault probe needs an empty heap queue");
     std::vector<Object*>().swap(queue);
     for (std::int32_t count : {33, 1024}) {
@@ -120,8 +120,9 @@ template<class T, bool Confined = false> void single_allocation(const char* desc
         heap.collect();
     }
     current_thread()->arena->trim(0);
-    {
-        const auto count = static_cast<std::int32_t>(4194304 / sizeof(typename PrimitiveArray<T>::Field) + 1);
+    const auto pooled_count = static_cast<std::int32_t>(16384 / sizeof(typename PrimitiveArray<T>::Field));
+    const auto system_count = static_cast<std::int32_t>(4194304 / sizeof(typename PrimitiveArray<T>::Field) + 1);
+    for (auto count : {pooled_count, system_count}) {
         bool caught = false, cleaned = false;
         {
             AllocationProbe probe(2);
@@ -201,9 +202,9 @@ void reference_allocation() {
     catch (const std::bad_array_new_length&) { count_caught = true; }
     require(count_caught, "Reference count overflow was accepted");
     const auto system_count = static_cast<std::int32_t>(4194304 / sizeof(ReferenceArray::Field) + 1);
-    for (std::int32_t count : {33, 1024, system_count}) {
-        // Fail initial allocation for pooled blocks, queue adoption for system blocks.
-        const std::size_t failure = count == system_count ? 2 : 1;
+    for (std::int32_t count : {33, 1024, 8192, system_count}) {
+        // Fail initial allocation for dense slots, queue adoption for larger blocks.
+        const std::size_t failure = count >= 8192 ? 2 : 1;
         std::vector<Object*>().swap(queue);
         current_thread()->arena->trim(0);
         bool caught = false, cleaned;

@@ -23,7 +23,6 @@ record InliningPlan(Set<MethodId> sharedBodies, Set<MethodId> implementations) {
     static final String FILE = "java_inline.hpp";
     private static final int MAX_ENTRY_OPERATIONS = 384;
     private static final int MAX_IMPLEMENTATION_OPERATIONS = 256;
-    private static final int MAX_ACCESSOR_OPERATIONS = 12;
     private static final int MAX_IMPLEMENTATION_CHARACTERS = 12 * 1024;
     private static final int MAX_IMPLEMENTATIONS = 64;
     private static final int MAX_TOTAL_IMPLEMENTATION_OPERATIONS = 8 * 1024;
@@ -87,9 +86,9 @@ record InliningPlan(Set<MethodId> sharedBodies, Set<MethodId> implementations) {
         for(var method : program.methods().values()) {
             MethodId id = method.id();
             var body = readable.get(id);
-            if(body == null || body.source() == null
+            if(body == null || body.source() == null || !body.segmentedRoots()
                     || body.source().length() > MAX_IMPLEMENTATION_CHARACTERS
-                    || initializedEntries.contains(id)
+                    || initializedEntries.contains(id) || bounded.test(id)
                     || !calls.containsKey(id) || id.name().startsWith("<") || method.nativeSymbol() != null
                     || (method.bytecode().access & (ACC_NATIVE | ACC_ABSTRACT | ACC_SYNCHRONIZED)) != 0
                     || (program.classes().get(id.owner()).access & ACC_INTERFACE) != 0
@@ -97,13 +96,6 @@ record InliningPlan(Set<MethodId> sharedBodies, Set<MethodId> implementations) {
             int operations = 0;
             for(AbstractInsnNode instruction : method.bytecode().instructions)
                 if(instruction.getOpcode() >= 0) operations++;
-            // Expose small instance accessors (including primitive unboxing)
-            // to the loop that calls them, even across C++ translation units.
-            // Leave allocation factories and class initialization out of this path.
-            boolean accessor = operations <= MAX_ACCESSOR_OPERATIONS
-                    && (method.bytecode().access & ACC_STATIC) == 0
-                    && priorities.get(id) >= LOOP_CALL_WEIGHT && bounded.test(id);
-            if(!accessor && (!body.segmentedRoots() || bounded.test(id))) continue;
             if(operations <= MAX_IMPLEMENTATION_OPERATIONS) costs.put(id, operations);
         }
         Map<MethodId, Set<MethodId>> edges = new HashMap<>();
