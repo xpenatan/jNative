@@ -24,14 +24,16 @@ public final class BuildMapCppComparison {
         Files.writeString(output.resolve("CMakeLists.txt"), """
                 cmake_minimum_required(VERSION 3.24)
                 project(%1$s CXX)
+                # Match Java and jn_project.cmake. A fused multiply-add can
+                # change the bits of a matrix or vertex after one iteration.
+                if(MSVC)
+                    add_compile_options(/O2 /Ob3 /fp:strict)
+                else()
+                    add_compile_options(-O3 -fno-fast-math -ffp-contract=off)
+                endif()
                 add_executable(%1$s probe.cpp)
                 target_compile_features(%1$s PRIVATE cxx_std_17)
                 set_property(TARGET %1$s PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
-                if(MSVC)
-                    target_compile_options(%1$s PRIVATE /O2 /Ob3 /fp:strict)
-                else()
-                    target_compile_options(%1$s PRIVATE -O3)
-                endif()
                 """.formatted(target));
         if(suite.equals("lifecycle")) Files.writeString(output.resolve("CMakeLists.txt"), """
                 find_package(Threads REQUIRED)
@@ -42,11 +44,6 @@ public final class BuildMapCppComparison {
                 target_compile_features(runtime_cost_atomic_cpp PRIVATE cxx_std_17)
                 target_compile_definitions(runtime_cost_atomic_cpp PRIVATE ATOMIC_PAYLOAD)
                 set_property(TARGET runtime_cost_atomic_cpp PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
-                if(MSVC)
-                    target_compile_options(runtime_cost_atomic_cpp PRIVATE /O2 /Ob3 /fp:strict)
-                else()
-                    target_compile_options(runtime_cost_atomic_cpp PRIVATE -O3)
-                endif()
                 """, StandardOpenOption.APPEND);
         boolean tunedLists = suite.equals("general") && Boolean.getBoolean("jnative.comparison.cppTuning");
         if(tunedLists) {
@@ -83,11 +80,6 @@ public final class BuildMapCppComparison {
                 target_compile_features(%1$s PRIVATE cxx_std_17)
                 target_compile_definitions(%1$s PRIVATE %2$s)
                 set_property(TARGET %1$s PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
-                if(MSVC)
-                    target_compile_options(%1$s PRIVATE /O2 /Ob3 /fp:strict)
-                else()
-                    target_compile_options(%1$s PRIVATE -O3)
-                endif()
                 """.formatted(target, definition), StandardOpenOption.APPEND);
     }
 }
