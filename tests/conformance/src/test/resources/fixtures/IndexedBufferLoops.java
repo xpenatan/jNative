@@ -103,8 +103,8 @@ public class IndexedBufferLoops {
         System.out.println(buffer.position() + ":" + buffer.get(3));
     }
 
-    static void relativeFloats(FloatBuffer buffer) {
-        float[] input = new float[127];
+    static void relativeFloats(FloatBuffer buffer, int size) {
+        float[] input = new float[size];
         for (int i = 0; i < input.length; ++i) input[i] = (i - 65) * 0.125f;
         buffer.position(3).mark();
         for (int i = 0; i < input.length; ++i) buffer.put(input[i]);
@@ -117,7 +117,7 @@ public class IndexedBufferLoops {
             if (input[i] != output[i]) throw new AssertionError();
         System.out.println(view.position() + ":" + buffer.position());
         partialFloats(buffer, input, output);
-        buffer.limit(130).position(3);
+        buffer.limit(size + 3).position(3);
         input[7] = Float.NaN;
         input[8] = Float.POSITIVE_INFINITY;
         translate(buffer, input, -0.75f);
@@ -236,7 +236,7 @@ public class IndexedBufferLoops {
         try { write(buffer.asReadOnlyBuffer(), input); }
         catch (ReadOnlyBufferException expected) { System.out.println("immutable"); }
         checkSums(buffer);
-        relativeFloats(buffer);
+        relativeFloats(buffer, 127);
     }
 
     public static void main(String[] args) {
@@ -258,5 +258,10 @@ public class IndexedBufferLoops {
         floats(ByteBuffer.allocateDirect(521), ByteOrder.nativeOrder());
         floats(ByteBuffer.allocateDirect(521), ByteOrder.BIG_ENDIAN);
         floats(ByteBuffer.allocate(521), ByteOrder.LITTLE_ENDIAN);
+        for (int size : new int[] {1023, 1024, 1025}) {
+            FloatBuffer buffer = ByteBuffer.allocateDirect((size + 3) * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+            relativeFloats(buffer, size);
+        }
     }
 }

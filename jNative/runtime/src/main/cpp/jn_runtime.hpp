@@ -755,12 +755,16 @@ inline Object* check_cast(Object* object, const char* expected, std::uint32_t ex
     if (!object || instance_of(object, expected, expected_id)) return object;
     return check_cast(object, expected);
 }
+// Keep the complete ancestry test out of the common inlined path.
+JNATIVE_NOINLINE inline Object* check_cast_other(Object* object, const char* expected, std::uint32_t expected_id) {
+    return check_cast(object, expected, expected_id);
+}
 // A single known implementor is a hint. Runtime objects and all other
 // implementations must still use the complete Java assignability check.
 inline Object* check_cast(Object* object, const char* expected, std::uint32_t expected_id,
                           std::uint32_t implementation_id) {
-    if (object && object->type_id() == implementation_id) return object;
-    return check_cast(object, expected, expected_id);
+    if (!object || object->type_id() == implementation_id) return object;
+    return check_cast_other(object, expected, expected_id);
 }
 
 class ClassInitialization {
@@ -843,6 +847,14 @@ template<class T> T remainder(T a, T b) {
     if (!b) raise("java/lang/ArithmeticException", "/ by zero");
     if (a == std::numeric_limits<T>::min() && b == -1) return 0;
     return a % b;
+}
+// For a divisibility test the low bits are sufficient even for a
+// negative dividend. Fall back to Java arithmetic for all other divisors.
+inline bool has_remainder(std::int32_t value, std::int32_t divisor) {
+    const auto mask = static_cast<std::uint32_t>(divisor) - 1u;
+    if (divisor > 0 && (static_cast<std::uint32_t>(divisor) & mask) == 0)
+        return (static_cast<std::uint32_t>(value) & mask) != 0;
+    return remainder(value, divisor) != 0;
 }
 template<class T> T signed_value(typename std::make_unsigned<T>::type value) {
     return sizeof(T) == 4 ? static_cast<T>(signed32(static_cast<std::uint32_t>(value))) : static_cast<T>(signed64(value));
@@ -1281,6 +1293,9 @@ public:
     }
     // The generated fast path proves the entire index range before using these.
     T* address_unchecked(std::int32_t index) const { return elements_ + index; }
+    void require_span(std::int32_t first, std::uint32_t count) const {
+        if (static_cast<std::uint64_t>(static_cast<std::uint32_t>(first)) + count > length_) fail();
+    }
     T get_unchecked(std::int32_t index) const {
         // Copy the object representation so strict-FP compilers can forward
         // floating bits into byte transfers without a stack spill/reload.
@@ -1303,6 +1318,41 @@ public:
         elements_[index] = value;
     }
 };
+// Four independent Java float expressions. Keep operations separate under
+// the same strict FP options as the scalar path, including on ARM.
+struct Float4 {
+#if defined(__x86_64__) || defined(_M_X64)
+    __m128 lanes;
+    static Float4 load(const float* p) { return {_mm_loadu_ps(p)}; }
+    static Float4 broadcast(float x) { return {_mm_set1_ps(x)}; }
+    void store(float* p) const { _mm_storeu_ps(p, lanes); }
+    Float4 operator+(Float4 b) const { return {_mm_add_ps(lanes, b.lanes)}; }
+    Float4 operator*(Float4 b) const { return {_mm_mul_ps(lanes, b.lanes)}; }
+#elif defined(__ARM_NEON)
+    float32x4_t lanes;
+    static Float4 load(const float* p) { return {vld1q_f32(p)}; }
+    static Float4 broadcast(float x) { return {vdupq_n_f32(x)}; }
+    void store(float* p) const { vst1q_f32(p, lanes); }
+    Float4 operator+(Float4 b) const { return {vaddq_f32(lanes, b.lanes)}; }
+    Float4 operator*(Float4 b) const { return {vmulq_f32(lanes, b.lanes)}; }
+#else
+    float lanes[4];
+    static Float4 load(const float* p) { return {{p[0], p[1], p[2], p[3]}}; }
+    static Float4 broadcast(float x) { return {{x, x, x, x}}; }
+    void store(float* p) const { std::memcpy(p, lanes, sizeof(lanes)); }
+    Float4 operator+(Float4 b) const {
+        Float4 result;
+        for (int i = 0; i < 4; ++i) result.lanes[i] = lanes[i] + b.lanes[i];
+        return result;
+    }
+    Float4 operator*(Float4 b) const {
+        Float4 result;
+        for (int i = 0; i < 4; ++i) result.lanes[i] = lanes[i] * b.lanes[i];
+        return result;
+    }
+#endif
+};
+
 // The caller has proved the index-array span up to end. The bitwise union
 // bounds all four nonnegative indices. A failed test (including a possible
 // false negative for irregular lengths) goes back to ordered checked reads.

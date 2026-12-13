@@ -30,10 +30,22 @@ Object* buffer_wrap(Object* bytes, std::int32_t offset, std::int32_t length);
 Object* buffer_array(Object*);
 Object* buffer_typed_view(Object*, char element);
 Object* buffer_copy(Object* target, Object* source);
-Object* buffer_position(Object*, std::int32_t);
+inline Object* buffer_position(Object* object, std::int32_t value) {
+    auto* buffer = as_byte_buffer(object);
+    if (value < 0 || value > buffer->limit.get()) raise("java/lang/IllegalArgumentException", "Invalid buffer position");
+    buffer->position.set(value);
+    if (buffer->mark.get() > value) buffer->mark.set(-1);
+    return buffer;
+}
 Object* buffer_limit(Object*, std::int32_t);
 Object* buffer_clear(Object*);
-Object* buffer_flip(Object*);
+inline Object* buffer_flip(Object* object) {
+    auto* buffer = as_byte_buffer(object);
+    buffer->limit.set(buffer->position.get());
+    buffer->position.set(0);
+    buffer->mark.set(-1);
+    return buffer;
+}
 Object* buffer_rewind(Object*);
 Object* buffer_mark(Object*);
 Object* buffer_reset(Object*);
@@ -56,15 +68,22 @@ inline bool host_little_endian() {
 // A failed probe must not throw. The ordinary loop performs the successful
 // prefix and reports the first Java exception in its original order.
 template<char Kind, bool Write>
-inline std::uint8_t* indexed_data(Object* receiver, std::int32_t first, std::int32_t end) {
+inline ByteBuffer* direct_view(Object* receiver) {
     static_assert(Kind == 'B' || Kind == 'F', "Only byte and float views support indexed spans");
-    if (!receiver || first < 0 || first >= end || receiver->runtime_kind != RuntimeKind::buffer)
-        return nullptr;
+    if (!receiver || receiver->runtime_kind != RuntimeKind::buffer) return nullptr;
     auto* buffer = static_cast<ByteBuffer*>(receiver);
     if (!buffer->direct || buffer->element != Kind || buffer->heap_array.get()
-            || (Write && buffer->read_only) || end > buffer->limit.get()
+            || (Write && buffer->read_only)
             || (Kind == 'F' && (buffer->little_endian.get() != 0) != host_little_endian()))
         return nullptr;
+    return buffer;
+}
+
+template<char Kind, bool Write>
+inline std::uint8_t* indexed_data(Object* receiver, std::int32_t first, std::int32_t end) {
+    if (first < 0 || first >= end) return nullptr;
+    auto* buffer = direct_view<Kind, Write>(receiver);
+    if (!buffer || end > buffer->limit.get()) return nullptr;
     return buffer->storage->data() + buffer->offset;
 }
 
@@ -95,13 +114,12 @@ class RelativeSpan {
 public:
     RelativeSpan(Object* receiver, std::int32_t first, std::int32_t end) {
         if (first < 0 || first >= end) return;
-        auto* data = indexed_data<Kind, Write>(receiver, 0, end - first);
-        if (!data) return;
-        auto* buffer = static_cast<ByteBuffer*>(receiver);
+        auto* buffer = direct_view<Kind, Write>(receiver);
+        if (!buffer) return;
         const auto position = buffer->position.get();
         if (position < 0 || position > buffer->limit.get() - (end - first)) return;
         buffer_ = buffer;
-        data_ = data;
+        data_ = buffer->storage->data() + buffer->offset;
         position_ = position;
     }
     RelativeSpan(const RelativeSpan&) = delete;

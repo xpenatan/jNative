@@ -83,13 +83,6 @@ Object* buffer_allocate(std::int32_t count) {
     if (count < 0) raise("java/lang/IllegalArgumentException", "Negative buffer capacity");
     return allocate<ByteBuffer>(count);
 }
-Object* buffer_position(Object* object, std::int32_t value) {
-    auto buffer = as_byte_buffer(object);
-    if (value < 0 || value > buffer->limit.get()) raise("java/lang/IllegalArgumentException", "Invalid buffer position");
-    buffer->position.set(value);
-    if (buffer->mark.get() > value) buffer->mark.set(-1);
-    return buffer;
-}
 Object* buffer_limit(Object* object, std::int32_t value) {
     auto buffer = as_byte_buffer(object);
     if (value < 0 || value > buffer->capacity) raise("java/lang/IllegalArgumentException", "Invalid buffer limit");
@@ -101,11 +94,6 @@ Object* buffer_limit(Object* object, std::int32_t value) {
 Object* buffer_clear(Object* object) {
     auto buffer = as_byte_buffer(object);
     buffer->position.set(0); buffer->limit.set(buffer->capacity); buffer->mark.set(-1);
-    return buffer;
-}
-Object* buffer_flip(Object* object) {
-    auto buffer = as_byte_buffer(object);
-    buffer->limit.set(buffer->position.get()); buffer->position.set(0); buffer->mark.set(-1);
     return buffer;
 }
 Object* buffer_rewind(Object* object) {

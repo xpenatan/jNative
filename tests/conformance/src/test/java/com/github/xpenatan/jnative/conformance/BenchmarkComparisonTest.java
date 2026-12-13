@@ -120,6 +120,14 @@ class BenchmarkComparisonTest {
                 .buildRoot(temporary.resolve("generated")).buildType(BuildType.RELEASE)
                 .timeout(Duration.ofMinutes(5));
         var generated = builder.generate();
+        if (id.equals("simulation")) {
+            var bodies = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(), suite.fixture());
+            String matrices = bodies.get("matrices"), skin = bodies.get("skin"), path = bodies.get("path");
+            assertTrue(matrices.contains("Float4::load("), matrices);
+            assertTrue(skin.contains(".require_span(a, 4)"), skin);
+            int loop = path.indexOf("for (; direction < 4;");
+            assertTrue(loop > 0 && path.substring(0, loop).stripTrailing().endsWith("loop_safepoints.poll();"), path);
+        }
         if (id.equals("game")) {
             var bodies = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(), suite.fixture());
             for (String name : List.of("readIndexed", "readRelative"))

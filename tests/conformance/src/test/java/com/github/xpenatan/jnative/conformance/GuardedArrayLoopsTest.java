@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.xpenatan.jnative.BuildType;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -19,6 +20,22 @@ import java.util.Map;
 class GuardedArrayLoopsTest {
     @TempDir
     Path temporary;
+
+    @Test
+    void fourLaneExpressionsRetainScalarResultsAndExceptions() throws Exception {
+        var bodies = ProcessHarness.compareLoopFixture(temporary, "VectorExpressions");
+        String transform = bodies.get("transform");
+        assertTrue(transform.contains("Float4::load("), transform);
+        assertTrue(transform.contains("Float4::broadcast("), transform);
+        assertTrue(transform.contains(".object() != "), transform);
+        assertTrue(transform.contains("} else {"), transform);
+        assertFalse(bodies.get("strided").contains("Float4::"));
+        assertTrue(bodies.get("sum").contains(".require_span("), bodies.get("sum"));
+        assertFalse(bodies.get("interrupted").contains(".require_span("));
+        String tests = bodies.get("remainderTests");
+        assertTrue(tests.contains("::jnative::has_remainder("), tests);
+        assertTrue(tests.contains("::jnative::remainder("), tests);
+    }
 
     @ParameterizedTest
     @EnumSource(BuildType.class)

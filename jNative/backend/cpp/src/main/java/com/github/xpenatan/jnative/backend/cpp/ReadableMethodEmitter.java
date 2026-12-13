@@ -1437,10 +1437,15 @@ final class ReadableMethodEmitter {
             JavaArithmetic arithmetic = JavaArithmetic.decode(opcode);
             if(arithmetic != null) {
                 Value right = pop(), left = pop();
+                // Only a direct zero test consumes the result. Keep the
+                // same trapping effects and evaluate both operands once.
+                int next = i + 1 < current.end ? instructions.get(i + 1).getOpcode() : -1;
+                boolean test = opcode == IREM && (next == IFEQ || next == IFNE);
                 Expr expression =
                         expr(
                                 List.of(left, right),
-                                v -> arithmetic.render(v.get(0), v.get(1)),
+                                v -> test ? "::jnative::has_remainder(" + v.getFirst() + ", " + v.getLast() + ")"
+                                        : arithmetic.render(v.get(0), v.get(1)),
                                 arithmetic.effects());
                 expression.integerOperation = opcode;
                 push(left.type, "value", expression);
@@ -2294,7 +2299,10 @@ final class ReadableMethodEmitter {
                         v -> (backend.exactTypeCheck(owner) ? "::jnative::check_cast_exact("
                                 : "::jnative::check_cast(") + v.getFirst() + ", "
                                 + backend.castArgument(owner) + ")", JavaEffects.RUNTIME_CHECK).preservesReference();
-                if(backend.exactTypeCheck(owner)) cast.withoutCollection();
+                // Successful casts only inspect immutable type metadata.
+                // As with an exact cast, a failure constructs the message
+                // before raising, with no subsequent use of the operand.
+                cast.withoutCollection();
                 push(OBJECT, "object", cast);
             }
             case INSTANCEOF -> {
@@ -4290,13 +4298,18 @@ final class ReadableMethodEmitter {
             IndexedLoop buffer = out.indexedLoop(loop, counted, guard);
             if(buffer != null) guard = buffer.guard;
             if(guard != null) {
+                VectorLoop vector = out.vectorLoop(loop, counted, guard);
                 boolean needsFallback = guard.condition != null;
-                if(needsFallback) out.line(indent, "if (" + guard.condition + ") {");
-                out.useUnchecked(guard.arrays, true);
-                out.selectBuffer(buffer);
-                writeGuardedLoop(out, needsFallback ? indent + 1 : indent, invert, guard, lazy, counted);
-                out.selectBuffer(null);
-                out.useUnchecked(guard.arrays, false);
+                if(needsFallback) out.line(indent, "if (" + guard.condition
+                        + (vector == null ? "" : vector.condition) + ") {");
+                if(vector != null) vector.write(out, indent + 1, guard.counter);
+                else {
+                    out.useUnchecked(guard.arrays, true);
+                    out.selectBuffer(buffer);
+                    writeGuardedLoop(out, needsFallback ? indent + 1 : indent, invert, guard, lazy, counted);
+                    out.selectBuffer(null);
+                    out.useUnchecked(guard.arrays, false);
+                }
                 if(needsFallback) {
                     out.line(indent, "} else {");
                     writeLoop(out, indent + 1, simple, invert, true, lazy, counted);
@@ -4325,14 +4338,16 @@ final class ReadableMethodEmitter {
                 Writer out, int indent, boolean simple, boolean invert, boolean budgeted,
                 boolean initialTestSatisfied, CountedLoop counted) {
             Block header = loop.header;
-            String pollBudget = budgeted ? out.loopPollBudget(loop, indent) : null;
+            boolean shortLoop = budgeted && simple && out.shortCheckedLoop(loop, counted, invert);
+            String pollBudget = budgeted && !shortLoop ? out.loopPollBudget(loop, indent) : null;
+            if(shortLoop) out.line(indent, "loop_safepoints.poll();");
             if(simple) out.location(indent, header.condition.line);
             boolean headerUpdate = !initialTestSatisfied && out.canMoveUpdate(counted);
             String condition = simple ? header.condition(invert) : "true";
             if (initialTestSatisfied) out.line(indent, "do {");
             else out.beginLoopBody(indent, condition, counted, headerUpdate, null);
             out.reset();
-            out.line(
+            if(!shortLoop) out.line(
                     indent + 1,
                     pollBudget == null
                             ? "loop_safepoints.poll();"
@@ -4356,19 +4371,31 @@ final class ReadableMethodEmitter {
             // The range proof establishes a positive induction step, stable limit,
             // representable final counter and a bounded body on every path.
             // Rows loaded inside the body never survive the poll at a chunk boundary.
+            if(!initialTestSatisfied && out.shortCheckedLoop(loop, counted, invert)) {
+                out.line(indent, "loop_safepoints.poll();");
+                out.beginLoopBody(indent, loop.header.condition(invert), counted, true, null);
+                out.reset();
+                out.writeLoopBody(body, indent + 1, counted, true, null);
+                out.line(indent, "}");
+                out.reset();
+                return;
+            }
             String end = out.name("chunk_end");
+            boolean headerUpdate = out.canMoveUpdate(counted);
+            String transfer = headerUpdate ? out.floatTransfer(loop, guard, counted, end) : null;
+            // A complete direct transfer is bounded, just like the bulk
+            // array helpers. Other Java bodies retain their 64-step budget.
+            long span = transfer == null ? 64 * guard.step : 1024;
             out.line(indent, initialTestSatisfied ? "do {"
                     : "while (" + loop.header.condition(invert) + ") {");
             out.line(indent + 1, "loop_safepoints.poll();");
             out.line(indent + 1, "const std::int32_t " + end
                     + " = static_cast<std::int32_t>(std::min<std::int64_t>(static_cast<std::int64_t>("
-                    + guard.counter.read() + ") + " + 64 * guard.step + "LL, " + guard.end + "));");
-            boolean headerUpdate = out.canMoveUpdate(counted);
+                    + guard.counter.read() + ") + " + span + "LL, " + guard.end + "));");
             ArrayCursor cursor = headerUpdate ? out.arrayCursor(guard, counted, indent + 1) : null;
             Local sum = cursor == null ? null : cursor.prefixAccumulator(loop, counted);
             String gather = cursor == null ? null : out.indexedSum(loop, counted, cursor, end);
             FloatIntSum reduction = headerUpdate && cursor == null ? out.floatIntSum(loop, guard, counted) : null;
-            String transfer = headerUpdate ? out.floatTransfer(loop, guard, counted, end) : null;
             if(transfer != null) {
                 out.line(indent + 1, transfer);
                 out.line(indent + 1, guard.counter.name + " = " + end + ";");
@@ -4550,6 +4577,19 @@ final class ReadableMethodEmitter {
     private record IndexedLoop(MethodInsnNode call, IndexedBufferAccess access, String pointer, LoopGuard guard) {}
 
     private record FloatIntSum(Local accumulator, String source) {}
+
+    private record VectorLoop(String condition, List<String> lines, Step index) {
+        void write(Writer out, int indent, Local counter) {
+            out.line(indent, "loop_safepoints.poll();");
+            for(String line : lines) out.line(indent, line);
+            // The last assignment to an index temporary can be live after the loop.
+            if(index != null) {
+                out.line(indent, counter.name + " = 3;");
+                out.writeStore(index, index.expression.code(), indent);
+            }
+            out.line(indent, counter.name + " = 4;");
+        }
+    }
 
     private static boolean reads(Value value, Local local) {
         Expr expression = inlined(value);
@@ -4973,6 +5013,107 @@ final class ReadableMethodEmitter {
             return (update.expression.incrementAmount > 0 ? "++" : "--") + update.local.name;
         }
 
+        // Vectorize a complete four-trip straight-line expression. Only
+        // range-proven, confined arrays can participate. Read-only inputs
+        // may alias one another but never the destination.
+        VectorLoop vectorLoop(Loop loop, CountedLoop counted, LoopGuard guard) {
+            LoopRangePlan plan = loopRangePlans.get(loop);
+            if(!canMoveUpdate(counted) || guard.condition == null || guard.step != 1
+                    || plan == null || plan.inclusive || !Affine.constant(4).equals(plan.limit)
+                    || loop.members.size() != 2 || counted.update.local != guard.counter) return null;
+            Block body = loop.header.yes == loop.exit ? loop.header.no : loop.header.yes;
+            List<Step> steps = body.steps;
+            if(steps.size() < 2 || steps.size() > 32 || steps.getLast() != counted.update) return null;
+            Step store = steps.get(steps.size() - 2);
+            if(store.kind != Kind.EFFECT || !store.expression.arrayStore) return null;
+            VectorBody vector = new VectorBody(guard);
+            Step index = null;
+            for(int i = 0; i < steps.size() - 2; ++i) {
+                Step step = steps.get(i);
+                if(i == 0 && step.kind == Kind.STORE && step.local.type.equals(Type.INT_TYPE)
+                        && step.local != guard.counter && step.expression.effects() == 0) {
+                    Affine value = vector.state.expression(step.expression);
+                    if(value == null || step.expression.reads().contains(step.local.name)) return null;
+                    vector.state.locals.put(step.local, value);
+                    index = step;
+                } else if(step.kind == Kind.LET && !step.value.shared) {
+                    String load = vector.load(step.expression);
+                    if(load == null) return null;
+                    vector.lines.add("const auto " + step.value.name + " = " + load + ";");
+                    vector.loads.put(step.value.canonical(), step.value.name);
+                } else return null;
+            }
+            String target = vector.address(store.expression);
+            String value = vector.operand(store.expression.values.get(2));
+            if(target == null || value == null || vector.inputs.isEmpty()
+                    || vector.inputs.contains(vector.destination)) return null;
+            StringBuilder condition = new StringBuilder(" && " + guard.counter.read() + " == 0");
+            for(String input : vector.inputs)
+                condition.append(" && ").append(vector.destination).append(".object() != ").append(input).append(".object()");
+            vector.lines.add("(" + value + ").store(" + target + ");");
+            return new VectorLoop(condition.toString(), vector.lines, index);
+        }
+
+        private final class VectorBody {
+            final LoopGuard guard;
+            final RangeState state = new RangeState();
+            final Map<Value, String> loads = new IdentityHashMap<>();
+            final Set<String> inputs = new LinkedHashSet<>();
+            final List<String> lines = new ArrayList<>();
+            String destination;
+
+            VectorBody(LoopGuard guard) { this.guard = guard; }
+
+            String operand(Value value) {
+                Expr expr = inlined(value);
+                if(expr == null) return loads.get(value.canonical());
+                if(expr.integerOperation != FMUL && expr.integerOperation != FADD) return load(expr);
+                String left = operand(expr.values.getFirst()), right = operand(expr.values.getLast());
+                if(left == null || right == null) return null;
+                return "(" + left + (expr.integerOperation == FMUL ? " * " : " + ") + right + ")";
+            }
+
+            String load(Expr expr) {
+                if(expr.arrayStore) return null;
+                return address(expr);
+            }
+
+            String address(Expr expr) {
+                if(!"float".equals(expr.arrayElement)) return null;
+                ArrayViewKey key = arrayViewKey(expr.values.getFirst(), "float");
+                Affine offset = state.value(expr.values.get(1));
+                if(key == null || !key.confined || key.local == null || !guard.arrays.contains(key)
+                        || offset == null) return null;
+                String view = arrayViews.get(key);
+                long stride = offset.terms.getOrDefault(guard.counter, 0L);
+                String index = firstLane(offset);
+                String address = view + ".address_unchecked(" + index + ")";
+                if(expr.arrayStore) {
+                    destination = view;
+                    return stride == 1 ? address : null;
+                }
+                inputs.add(view);
+                if(stride == 0) return "::jnative::Float4::broadcast(" + view + ".get_unchecked(" + index + "))";
+                return stride == 1 ? "::jnative::Float4::load(" + address + ")" : null;
+            }
+
+            // The guard proves that lane zero starts at counter zero and
+            // the final index fits in int32. Only a single addition can
+            // use that fact without risking signed intermediate overflow.
+            String firstLane(Affine offset) {
+                var terms = new LinkedHashMap<>(offset.terms);
+                terms.remove(guard.counter);
+                if(offset.constant >= 0 && offset.constant <= Integer.MAX_VALUE
+                        && terms.values().stream().allMatch(factor -> factor == 1)) {
+                    var parts = new ArrayList<String>();
+                    for(Local local : terms.keySet()) parts.add(local.read());
+                    if(offset.constant != 0 || parts.isEmpty()) parts.add(Long.toString(offset.constant));
+                    if(parts.size() <= 2) return String.join(" + ", parts);
+                }
+                return "static_cast<std::int32_t>(" + new Affine(terms, offset.constant).code() + ")";
+            }
+        }
+
         // Only a complete transfer between a confined array and a disjoint
         // direct view can advance the cursor by the whole chunk at once.
         String floatTransfer(Loop loop, LoopGuard guard, CountedLoop counted, String end) {
@@ -5240,6 +5381,58 @@ final class ReadableMethodEmitter {
             else uncheckedArrayViews.removeAll(arrays);
         }
 
+        // Recognize a single unconditional load in an otherwise pure
+        // floating expression, including its last inlined operand.
+        private Expr floatRead(Expr expr) {
+            if(expr == null || expr.effects() != 1) return null;
+            if("float".equals(expr.arrayElement) && !expr.arrayStore) return expr;
+            if(!expr.passThrough && expr.integerOperation != FADD && expr.integerOperation != FMUL
+                    && expr.integerOperation != FSUB) return null;
+            for(Value value : expr.values) {
+                Expr child = inlined(value);
+                if(child != null && child.effects() != 0) return floatRead(child);
+            }
+            return null;
+        }
+
+        // A run of consecutive reads through the same confined view can
+        // fail only for a null or short input. No writes, handlers, calls
+        // or observable local assignments can intervene between them.
+        private int writeReadSpan(List<Step> steps, int start, int indent) {
+            Step first = steps.get(start);
+            if(request.javaSourceLocations() || !floatBinding(first)) return start;
+            Expr initial = floatRead(first.expression);
+            if(initial == null) return start;
+            Value index = initial.values.get(1);
+            Expr base = inlined(index);
+            if(base == null || base.directLocal == null) return start;
+            ArrayViewKey key = arrayViewKey(initial.values.getFirst(), "float");
+            if(key == null || key.local == null || !key.confined
+                    || !arrayViews.containsKey(key) || uncheckedArrayViews.contains(key)) return start;
+            RangeState state = new RangeState();
+            int end = start + 1;
+            while(end < steps.size()) {
+                Step next = steps.get(end);
+                if(!floatBinding(next)) break;
+                Expr read = floatRead(next.expression);
+                if(read == null || !key.equals(arrayViewKey(read.values.getFirst(), "float"))) break;
+                Affine expected = Affine.local(base.directLocal).add(Affine.constant(end - start), 1);
+                if(!expected.equals(state.value(read.values.get(1)))) break;
+                ++end;
+            }
+            if(end - start < 3) return start;
+            line(indent, arrayViews.get(key) + ".require_span(" + index.code() + ", " + (end - start) + ");");
+            uncheckedArrayViews.add(key);
+            StatementsNode.writeChecked(steps.subList(start, end), this, indent);
+            uncheckedArrayViews.remove(key);
+            return end;
+        }
+
+        private boolean floatBinding(Step step) {
+            return step.kind == Kind.STORE && step.local.type.equals(Type.FLOAT_TYPE)
+                    || step.kind == Kind.LET && !step.value.shared;
+        }
+
         void writeStoreRegions(List<Step> steps, int indent) {
             // Keep handler/root publication, monitor scopes and named exits under
             // their existing emission rules. Regions never cross a basic block.
@@ -5250,6 +5443,11 @@ final class ReadableMethodEmitter {
             }
             RangeState indices = new RangeState();
             for(int start = 0; start < steps.size();) {
+                int afterReads = writeReadSpan(steps, start, indent);
+                if(afterReads > start) {
+                    start = afterReads;
+                    continue;
+                }
                 StoreRegion region = storeRegion(steps, start, indices);
                 if(region == null) {
                     StatementsNode.writeChecked(steps.subList(start, start + 1), this, indent);
@@ -5374,7 +5572,7 @@ final class ReadableMethodEmitter {
             arrayLengths.putAll(previous);
         }
 
-        private boolean startsNonnegative(Loop loop, Local counter) {
+        private boolean startsInRange(Loop loop, Local counter, long end) {
             // Only direct constant assignments on every incoming path qualify.
             // A throw could reach a handler before the last assignment in its block.
             if (!exceptionTable.isEmpty() || loop.header == blocks.getFirst() || loop.entries.isEmpty())
@@ -5385,7 +5583,7 @@ final class ReadableMethodEmitter {
                     if (step.kind == Kind.STORE && step.local == counter) store = step;
                 if (store == null || !store.expression.passThrough
                         || !(readIdentity(store.expression.values.getFirst()) instanceof Integer start)
-                        || start < 0) return false;
+                        || start < 0 || start >= end) return false;
             }
             return true;
         }
@@ -5405,7 +5603,7 @@ final class ReadableMethodEmitter {
             if (plan.step == 1 && !plan.inclusive && cachedLength != null && arrays.size() == 1
                     && lengthRange != null && lengthRange.counterOnly) {
                 // A unit increment below a stable array length cannot wrap.
-                String condition = startsNonnegative(loop, counter) ? null : counter.read() + " >= 0";
+                String condition = startsInRange(loop, counter, 1L << 31) ? null : counter.read() + " >= 0";
                 return new LoopGuard(condition, arrays.keySet(), counter, cachedLength, 1);
             }
 
@@ -5619,6 +5817,19 @@ final class ReadableMethodEmitter {
                             + "), "
                             + initial
                             + ");");
+        }
+
+        // A checked loop with a literal bound can poll once before its
+        // first trip. Prove a nonempty interval on every incoming edge.
+        boolean shortCheckedLoop(Loop loop, CountedLoop counted, boolean invert) {
+            if(activeBuffer != null || !canMoveUpdate(counted) || counted.update.expression.incrementAmount != 1)
+                return false;
+            Expr condition = loop.header.condition.expression;
+            if(!"<".equals(invert ? inverseComparison(condition.comparisonOperator) : condition.comparisonOperator)
+                    || !reads(condition.values.getFirst(), counted.update.local)
+                    || !(readIdentity(condition.values.getLast()) instanceof Integer end)
+                    || end < 1 || end > 64 || !boundedLoopBody(loop)) return false;
+            return startsInRange(loop, counted.update.local, end);
         }
 
         String loopPollBudget(Loop loop, int indent) {

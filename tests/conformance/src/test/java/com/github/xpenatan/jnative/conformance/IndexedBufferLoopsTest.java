@@ -27,6 +27,8 @@ class IndexedBufferLoopsTest {
         assertTrue(bodies.get("translate").contains("store_offset_floats("), bodies.get("translate"));
         assertFalse(bodies.get("subtract").contains("accumulate_floats("), bodies.get("subtract"));
         String copies = bodies.get("relativeFloats");
+        assertTrue(copies.contains("+ 1024LL"), copies);
+        assertFalse(bodies.get("readFailing").contains("+ 1024LL"));
         assertTrue(copies.contains("std::memcpy(buffer_cursor.take_floats("), copies);
         assertTrue(copies.contains("std::memcpy(output_elements.address_unchecked("), copies);
         for (String name : List.of("putBytes", "readBytes", "getFloats", "putFloats", "readFailing", "writeFailing")) {

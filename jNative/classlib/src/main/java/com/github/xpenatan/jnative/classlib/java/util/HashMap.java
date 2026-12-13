@@ -210,15 +210,9 @@ public class HashMap<K, V> extends AbstractMap<K, V>
                     "java/util/HashMap.count:I", "java/util/HashMap.changes:I"})
     private static native void clearNative(HashMap self);
 
-    private class Cursor<T> implements Iterator<T> {
-        final int mode;
+    private abstract class Cursor<T> implements Iterator<T> {
         int expected = changes;
-        Node<K, V> next, last;
-
-        Cursor(int mode) {
-            this.mode = mode;
-            next = head;
-        }
+        Node<K, V> next = head, last;
 
         void check() {
             if(expected != changes) throw new ConcurrentModificationException();
@@ -228,15 +222,13 @@ public class HashMap<K, V> extends AbstractMap<K, V>
             return next != null;
         }
 
-        @SuppressWarnings("unchecked")
-        public T next() {
+        final Node<K, V> nextNode() {
             check();
             Node<K, V> current = next;
             if(current == null) throw new NoSuchElementException();
             last = current;
             next = current.after;
-            if(mode == 2) return (T)current;
-            return (T)(mode == 0 ? current.key : current.value);
+            return current;
         }
 
         public void remove() {
@@ -245,6 +237,24 @@ public class HashMap<K, V> extends AbstractMap<K, V>
             HashMap.this.remove(last.key);
             last = null;
             expected = changes;
+        }
+    }
+
+    private final class KeyCursor extends Cursor<K> {
+        public K next() {
+            return nextNode().key;
+        }
+    }
+
+    private final class ValueCursor extends Cursor<V> {
+        public V next() {
+            return nextNode().value;
+        }
+    }
+
+    private final class EntryCursor extends Cursor<Entry<K, V>> {
+        public Entry<K, V> next() {
+            return nextNode();
         }
     }
 
@@ -259,7 +269,7 @@ public class HashMap<K, V> extends AbstractMap<K, V>
         }
 
         public Iterator<K> iterator() {
-            return new Cursor<K>(0);
+            return new KeyCursor();
         }
 
         public boolean contains(Object key) {
@@ -288,7 +298,7 @@ public class HashMap<K, V> extends AbstractMap<K, V>
         }
 
         public Iterator<V> iterator() {
-            return new Cursor<V>(1);
+            return new ValueCursor();
         }
 
         public void clear() {
@@ -307,7 +317,7 @@ public class HashMap<K, V> extends AbstractMap<K, V>
         }
 
         public Iterator<Entry<K, V>> iterator() {
-            return new Cursor<Entry<K, V>>(2);
+            return new EntryCursor();
         }
 
         public void clear() {
