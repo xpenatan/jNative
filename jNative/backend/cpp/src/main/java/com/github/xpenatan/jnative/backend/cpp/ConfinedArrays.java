@@ -144,9 +144,8 @@ final class ConfinedArrays extends BasicInterpreter {
         }
         if(instruction.getOpcode() == ARRAYLENGTH) use(instruction, value);
         else if(value instanceof ArrayValue array && instruction instanceof FieldInsnNode field
-                && borrowing != null && borrowing.writeOnlyRoot(field)) {
-            // Retain the actual object, including the static store and its
-            // memory ordering. A GC root alone cannot access the payload.
+                && borrowing != null && borrowing.confinedRoot(field)) {
+            // Keep the object and the ordered store even for a confined payload.
             borrowed.add(array.allocation);
         }
         else escape(value);

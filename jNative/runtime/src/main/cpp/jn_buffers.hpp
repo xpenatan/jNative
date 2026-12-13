@@ -122,22 +122,37 @@ public:
     }
 };
 
+// Four independent vectors per trip. No scratch array, alignment
+// requirement or speculative read beyond the end of a short view.
+template<class Lane>
+inline std::int32_t float_vectors(std::int32_t count, Lane lane) {
+    std::int32_t i = 0;
+    for (; i <= count - 16; i += 16) {
+        lane(i);
+        lane(i + 4);
+        lane(i + 8);
+        lane(i + 12);
+    }
+    for (; i <= count - 4; i += 4) lane(i);
+    return i;
+}
+
 // Add independent elements of a native-order direct view to a disjoint
 // float array. Preserve the order of additions to each array element.
 inline void accumulate_floats(float* target, const std::uint8_t* source, std::int32_t count) {
     std::int32_t i = 0;
 #if defined(__x86_64__) || defined(_M_X64)
-    for (; i + 4 <= count; i += 4) {
+    i = float_vectors(count, [&](std::int32_t i) {
         __m128 values;
         std::memcpy(&values, source + i * sizeof(float), sizeof(values));
         _mm_storeu_ps(target + i, _mm_add_ps(_mm_loadu_ps(target + i), values));
-    }
+    });
 #elif defined(__ARM_NEON)
-    for (; i + 4 <= count; i += 4) {
+    i = float_vectors(count, [&](std::int32_t i) {
         float32x4_t values;
         std::memcpy(&values, source + i * sizeof(float), sizeof(values));
         vst1q_f32(target + i, vaddq_f32(vld1q_f32(target + i), values));
-    }
+    });
 #endif
     for (; i < count; ++i) target[i] += load_float(source, i);
 }
@@ -147,16 +162,16 @@ inline void store_offset_floats(std::uint8_t* target, const float* source, float
     std::int32_t i = 0;
 #if defined(__x86_64__) || defined(_M_X64)
     const __m128 delta = _mm_set1_ps(offset);
-    for (; i + 4 <= count; i += 4) {
+    i = float_vectors(count, [&](std::int32_t i) {
         const __m128 values = _mm_add_ps(_mm_loadu_ps(source + i), delta);
         std::memcpy(target + i * sizeof(float), &values, sizeof(values));
-    }
+    });
 #elif defined(__ARM_NEON)
     const float32x4_t delta = vdupq_n_f32(offset);
-    for (; i + 4 <= count; i += 4) {
+    i = float_vectors(count, [&](std::int32_t i) {
         const float32x4_t values = vaddq_f32(vld1q_f32(source + i), delta);
         std::memcpy(target + i * sizeof(float), &values, sizeof(values));
-    }
+    });
 #endif
     for (; i < count; ++i) store_float(target, i, source[i] + offset);
 }

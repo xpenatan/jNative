@@ -144,7 +144,29 @@ class GuardedArrayLoopsTest {
                                 catch (ArrayIndexOutOfBoundsException expected) { System.out.println("bounds"); }
                                 System.out.println(Arrays.toString(target));
                             }
+                            static long gather(int size, int bad, int value) {
+                                int[] table = new int[11];
+                                int[] path = new int[size];
+                                for (int i = 0; i < table.length; ++i)
+                                    table[i] = (i & 1) == 0 ? Integer.MAX_VALUE : Integer.MIN_VALUE;
+                                for (int i = 0; i < size; ++i) path[i] = i % 11;
+                                if (bad >= 0) path[bad] = value;
+                                long total = Long.MAX_VALUE - 1;
+                                for (int i = 0; i < path.length; ++i) total += table[path[i]];
+                                return total;
+                            }
+                            static void gathers() {
+                                for (int size : new int[] {0, 1, 4, 7, 11, 63, 64, 65, 127, 129})
+                                    System.out.println(gather(size, -1, 0));
+                                for (int bad : new int[] {0, 3, 63, 64, 66}) {
+                                    try { System.out.println(gather(67, bad, -1)); }
+                                    catch (ArrayIndexOutOfBoundsException expected) { System.out.println("negative"); }
+                                    try { System.out.println(gather(67, bad, 11)); }
+                                    catch (ArrayIndexOutOfBoundsException expected) { System.out.println("past-end"); }
+                                }
+                            }
                             public static void main(String[] args) throws Exception {
+                                gathers();
                                 strides();
                                 rows();
                                 float[] values = {1, 2, 3, 4};
@@ -229,6 +251,7 @@ class GuardedArrayLoopsTest {
                         .buildType(buildType);
         var generated = builder.generate();
         var methods = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(), "Ranges");
+        assertTrue(methods.get("gather").contains("::jnative::accumulate_indexed("), methods.get("gather"));
         assertFalse(methods.get("shrinking").contains("range_limit"), methods.get("shrinking"));
         for (String name : List.of("packed", "everyThird", "row")) {
             String body = methods.get(name);

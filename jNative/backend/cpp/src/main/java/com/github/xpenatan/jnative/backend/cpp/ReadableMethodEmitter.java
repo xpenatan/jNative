@@ -2293,7 +2293,7 @@ final class ReadableMethodEmitter {
                 Expr cast = expr(List.of(pop()),
                         v -> (backend.exactTypeCheck(owner) ? "::jnative::check_cast_exact("
                                 : "::jnative::check_cast(") + v.getFirst() + ", "
-                                + backend.typeCheckArgument(owner) + ")", JavaEffects.RUNTIME_CHECK).preservesReference();
+                                + backend.castArgument(owner) + ")", JavaEffects.RUNTIME_CHECK).preservesReference();
                 if(backend.exactTypeCheck(owner)) cast.withoutCollection();
                 push(OBJECT, "object", cast);
             }
@@ -4366,11 +4366,14 @@ final class ReadableMethodEmitter {
             boolean headerUpdate = out.canMoveUpdate(counted);
             ArrayCursor cursor = headerUpdate ? out.arrayCursor(guard, counted, indent + 1) : null;
             Local sum = cursor == null ? null : cursor.prefixAccumulator(loop, counted);
+            String gather = cursor == null ? null : out.indexedSum(loop, counted, cursor, end);
             FloatIntSum reduction = headerUpdate && cursor == null ? out.floatIntSum(loop, guard, counted) : null;
             String transfer = headerUpdate ? out.floatTransfer(loop, guard, counted, end) : null;
             if(transfer != null) {
                 out.line(indent + 1, transfer);
                 out.line(indent + 1, guard.counter.name + " = " + end + ";");
+            } else if(gather != null) {
+                out.line(indent + 1, gather);
             } else if(reduction != null) {
                 Local accumulator = reduction.accumulator;
                 out.line(indent + 1, accumulator.name + " = ::jnative::sum_float_as_int(" + accumulator.read()
@@ -5053,6 +5056,30 @@ final class ReadableMethodEmitter {
             ArrayViewKey array = guard.arrays.iterator().next();
             if(!array.confined || !array.equals(arrayViewKey(load.values.getFirst(), "float"))) return null;
             return new FloatIntSum(store.local, arrayViews.get(array) + ".address_unchecked(" + index + ")");
+        }
+
+        // Match a complete long reduction over two confined int arrays.
+        // No side effects may interleave the index and table reads.
+        String indexedSum(Loop loop, CountedLoop counted, ArrayCursor cursor, String end) {
+            if(loop.members.size() != 2 || counted.update.expression.incrementAmount != 1
+                    || !cursor.array.element.equals("std::int32_t")) return null;
+            Block body = loop.header.yes == loop.exit ? loop.header.no : loop.header.yes;
+            if(body.steps.size() != 3 || body.steps.getLast() != counted.update) return null;
+            Step index = body.steps.getFirst(), store = body.steps.get(1);
+            if(index.kind != Kind.LET || index.value.shared || !cursor.access(index.expression, false)
+                    || store.kind != Kind.STORE || !store.local.type.equals(Type.LONG_TYPE)
+                    || !store.expression.passThrough) return null;
+            Expr sum = inlined(store.expression.values.getFirst());
+            if(sum == null || sum.integerOperation != LADD || !reads(sum.values.getFirst(), store.local)) return null;
+            Expr cast = inlined(sum.values.getLast());
+            if(cast == null || cast.conversionOpcode != I2L) return null;
+            Expr load = inlined(cast.values.getFirst());
+            if(load == null || load.arrayStore || !cursor.array.element.equals(load.arrayElement)
+                    || load.values.get(1).canonical() != index.value) return null;
+            ArrayViewKey table = arrayViewKey(load.values.getFirst(), load.arrayElement);
+            if(table == null || !table.confined || table.local == null || !arrayViews.containsKey(table)) return null;
+            return "::jnative::accumulate_indexed(" + store.local.name + ", " + arrayViews.get(table)
+                    + ", " + cursor.pointer + ", " + cursor.counter.name + ", " + end + ");";
         }
 
         ArrayCursor arrayCursor(LoopGuard guard, CountedLoop counted, int indent) {

@@ -43,7 +43,7 @@ class BenchmarkComparisonTest {
     @Test
     void fullSelectionContainsAllOwnedSuitesAndCases() {
         var suites = ProjectComparison.selectedSuites("all");
-        assertEquals(14, suites.size());
+        assertEquals(15, suites.size());
         assertEquals(suites.size(), suites.stream().distinct().count());
         int cases = 0;
         int operations = 0;
@@ -56,8 +56,8 @@ class BenchmarkComparisonTest {
             operations += (int)workloads.stream().map(BenchmarkScores.Case::operation).distinct().count();
             assertTrue(workloads.stream().allMatch(work -> work.suite().equals(suite)));
         }
-        assertEquals(85, operations);
-        assertEquals(232, cases);
+        assertEquals(90, operations);
+        assertEquals(247, cases);
         assertEquals(1, ProjectComparison.selectedSuites("general").size());
     }
 
@@ -100,7 +100,7 @@ class BenchmarkComparisonTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"access", "lifecycle", "game"})
+    @ValueSource(strings = {"access", "lifecycle", "game", "simulation"})
     void runtimeWorkloadsMatchJvmAcrossSamples(String id) throws Exception {
         var suite = ComparisonSuite.named(id);
         Path classes = compileFixture(suite);
@@ -127,7 +127,9 @@ class BenchmarkComparisonTest {
             for (String name : List.of("getFloats", "castArray"))
                 assertTrue(bodies.get(name).contains("sum_float_as_int("), bodies.get(name));
             assertFalse(bodies.get("sumFloats").contains("sum_float_as_int("), bodies.get("sumFloats"));
-            assertTrue(bodies.get("copyObserved").contains("::jnative::new_array("));
+            String observed = bodies.get("copyObserved");
+            assertFalse(observed.contains("::jnative::new_array("), observed);
+            assertTrue(observed.contains("::shared.get(") && observed.contains("::shared.set("), observed);
             assertFalse(bodies.get("copyPrivate").contains("::jnative::new_array("));
         }
         Path nativeApp = builder.compile(generated).executable();
@@ -135,7 +137,7 @@ class BenchmarkComparisonTest {
         var selection = new Properties();
         selection.setProperty("cases", id + ":.*");
         var operations = BenchmarkScores.cases(selection).stream().map(BenchmarkScores.Case::operation).distinct().toList();
-        int size = id.equals("game") ? 257 : 65;
+        int size = id.equals("game") || id.equals("simulation") ? 257 : 65;
         int rounds = 7;
         var checksums = new HashMap<String, String>();
         for (String operation : operations) {
@@ -175,6 +177,52 @@ class BenchmarkComparisonTest {
             assertEquals(tileChecksum(size, rounds, false), checksums.get("histogram"));
             assertEquals(tileChecksum(size, rounds, true), checksums.get("counting-sort"));
         }
+        if (id.equals("simulation")) {
+            assertEquals(5, checksums.size());
+            assertEquals(shortestPaths(size, rounds), checksums.get("pathfinding"));
+            long hits = 0;
+            for (int i = 0; i < size; ++i) {
+                int x = seed(i), y = seed(17 * i), side = 1 + seed(i + 9) % 32;
+                for (int r = 0; r < rounds; ++r) {
+                    int left = r % 1024, top = (11 * r) % 1024;
+                    if (Math.min(x + side, left + 128) > Math.max(x, left)
+                            && Math.min(y + side, top + 96) > Math.max(y, top)) hits += i + 1;
+                }
+            }
+            assertEquals(Long.toString(hits), checksums.get("collision"));
+        }
+    }
+
+    private static int seed(int index) {
+        return (index * 73 + (index / 16) * 19 + 13) % 1024;
+    }
+
+    // Relax distances to a fixed point without using the timed queue traversal.
+    private static String shortestPaths(int size, int rounds) {
+        int width = size < 4096 ? 8 : 64;
+        int[] distance = new int[size];
+        Arrays.fill(distance, size);
+        distance[0] = 0;
+        boolean changed;
+        do {
+            changed = false;
+            for (int i = 1; i < size; ++i) {
+                if (i % width != 0 && i / width != (size - 1) / width && seed(i) % 8 == 0) continue;
+                int prior = distance[i];
+                if (i >= width) distance[i] = Math.min(distance[i], distance[i - width] + 1);
+                if (i + width < size) distance[i] = Math.min(distance[i], distance[i + width] + 1);
+                if (i % width != 0) distance[i] = Math.min(distance[i], distance[i - 1] + 1);
+                if (i + 1 < size && i % width != width - 1)
+                    distance[i] = Math.min(distance[i], distance[i + 1] + 1);
+                changed |= distance[i] < prior;
+            }
+        } while (changed);
+        long hash = 0;
+        for (int r = 0; r < rounds; ++r) {
+            int result = distance[size - 1 - r % size];
+            hash = hash * 31 + (result == size ? -1 : result);
+        }
+        return Long.toString(hash & Long.MAX_VALUE);
     }
 
     // Sort (tile, original index) pairs independently of the benchmark's

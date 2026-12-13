@@ -33,6 +33,9 @@ final class ArrayBorrowing {
     // cannot hide aliases. A name collision only makes the proof conservative.
     private record StaticSlot(String name, String descriptor) {}
     private final Set<StaticSlot> observedSlots = new HashSet<>();
+    private final Map<StaticSlot, Set<MethodId>> readers = new HashMap<>();
+    private final Map<FieldInsnNode, Boolean> localRoots = new HashMap<>();
+    private boolean entryThreadOnly;
     private final boolean opaqueNativeAccess;
 
     ArrayBorrowing(Program program) {
@@ -48,7 +51,8 @@ final class ArrayBorrowing {
                     observedSlots.add(new StaticSlot(field.name(), field.descriptor()));
             for(var instruction : method.bytecode().instructions)
                 if(instruction instanceof FieldInsnNode field && field.getOpcode() == GETSTATIC)
-                    observedSlots.add(new StaticSlot(field.name, field.desc));
+                    readers.computeIfAbsent(new StaticSlot(field.name, field.desc), ignored -> new HashSet<>())
+                            .add(method.id());
         }
         opaqueNativeAccess = opaque;
     }
@@ -57,13 +61,43 @@ final class ArrayBorrowing {
         return opaqueNativeAccess;
     }
 
-    boolean writeOnlyRoot(FieldInsnNode field) {
+    void allowEntryThreadReads() {
+        entryThreadOnly = true;
+    }
+
+    boolean confinedRoot(FieldInsnNode field) {
         if(opaqueNativeAccess || field.getOpcode() != PUTSTATIC
                 || observedSlots.contains(new StaticSlot(field.name, field.desc))) return false;
+        return localRoots.computeIfAbsent(field, this::safePublication);
+    }
+
+    private boolean safePublication(FieldInsnNode field) {
         var owner = program.classes().get(field.owner);
-        if(owner == null) return false;
-        return owner.fields.stream().anyMatch(slot -> slot.name.equals(field.name) && slot.desc.equals(field.desc)
-                && (slot.access & (ACC_STATIC | ACC_PUBLIC | ACC_PROTECTED)) == ACC_STATIC);
+        if(owner == null || owner.fields.stream().noneMatch(slot -> slot.name.equals(field.name)
+                && slot.desc.equals(field.desc)
+                && (slot.access & (ACC_STATIC | ACC_PUBLIC | ACC_PROTECTED)) == ACC_STATIC)) return false;
+        var uses = readers.get(new StaticSlot(field.name, field.desc));
+        if(uses == null) return true;
+        // A volatile reference still goes through StaticReference. Only the
+        // backing elements can be plain, and only if every read is local.
+        if(!entryThreadOnly || field.desc.length() != 2 || field.desc.charAt(0) != '['
+                || "CSIFJD".indexOf(field.desc.charAt(1)) < 0) return false;
+        for(MethodId id : uses) {
+            var body = program.methods().get(id).bytecode();
+            if(body.instructions.size() > 4096) return false;
+            for(var insn : body.instructions)
+                if(insn instanceof FieldInsnNode read && read.getOpcode() == GETSTATIC
+                        && read.name.equals(field.name) && read.desc.equals(field.desc)
+                        && !read.owner.equals(field.owner)) return false;
+            try {
+                var flow = new Flow(field);
+                new Analyzer<>(flow).analyze(id.owner(), body);
+                if(!flow.escaped.isEmpty()) return false;
+            } catch(AnalyzerException | RuntimeException failure) {
+                return false;
+            }
+        }
+        return true;
     }
 
     boolean borrows(AbstractInsnNode instruction, int operand) {
@@ -135,9 +169,16 @@ final class ArrayBorrowing {
     private final class Flow extends BasicInterpreter {
         final BitSet parameters = new BitSet(), escaped = new BitSet();
         final Map<Integer, Integer> localParameters = new HashMap<>();
+        final FieldInsnNode root;
+
+        Flow(FieldInsnNode root) {
+            super(ASM9);
+            this.root = root;
+        }
 
         Flow(MethodNode method) {
             super(ASM9);
+            root = null;
             int local = 0, operand = 0;
             if((method.access & ACC_STATIC) == 0) {
                 localParameters.put(local++, operand);
@@ -153,6 +194,16 @@ final class ArrayBorrowing {
             }
         }
 
+        @Override public BasicValue newOperation(AbstractInsnNode instruction) throws AnalyzerException {
+            if(root != null && instruction instanceof FieldInsnNode read && read.getOpcode() == GETSTATIC
+                    && read.name.equals(root.name) && read.desc.equals(root.desc)) {
+                BitSet origins = new BitSet();
+                origins.set(0);
+                return new BorrowValue(Type.getType(read.desc), origins);
+            }
+            return super.newOperation(instruction);
+        }
+
         @Override public BasicValue newParameterValue(boolean instance, int local, Type type) {
             Integer parameter = localParameters.get(local);
             if(parameter == null) return super.newParameterValue(instance, local, type);
@@ -166,6 +217,7 @@ final class ArrayBorrowing {
         }
 
         @Override public BasicValue copyOperation(AbstractInsnNode instruction, BasicValue value) {
+            if(root != null) escape(value);
             return value;
         }
 
@@ -173,7 +225,7 @@ final class ArrayBorrowing {
                 throws AnalyzerException {
             BasicValue result = super.unaryOperation(instruction, value);
             int opcode = instruction.getOpcode();
-            if(opcode == CHECKCAST && value instanceof BorrowValue borrowed)
+            if(root == null && opcode == CHECKCAST && value instanceof BorrowValue borrowed)
                 return new BorrowValue(result.getType(), borrowed.origins);
             if(opcode != ARRAYLENGTH && opcode != IFNULL && opcode != IFNONNULL) escape(value);
             return result;
@@ -199,7 +251,7 @@ final class ArrayBorrowing {
         @Override public BasicValue naryOperation(AbstractInsnNode instruction, List<? extends BasicValue> values)
                 throws AnalyzerException {
             for(int i = 0; i < values.size(); ++i)
-                if(values.get(i) instanceof BorrowValue && !borrows(instruction, i)) escape(values.get(i));
+                if(values.get(i) instanceof BorrowValue && (root != null || !borrows(instruction, i))) escape(values.get(i));
             return super.naryOperation(instruction, values);
         }
 
@@ -208,6 +260,10 @@ final class ArrayBorrowing {
         }
 
         @Override public BasicValue merge(BasicValue left, BasicValue right) {
+            if(root != null && !left.equals(right)) {
+                escape(left);
+                escape(right);
+            }
             if(left.equals(right)) return left;
             BasicValue merged = super.merge(left, right);
             BitSet origins = new BitSet();

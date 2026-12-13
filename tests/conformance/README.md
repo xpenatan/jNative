@@ -5,7 +5,7 @@ framework, renderer, graphics driver, sibling checkout, external application
 executable, or another project's build helper. Comparators are jNative,
 GraalVM Native Image and equivalent standalone C++.
 
-The default `all` selection runs fourteen suites with **85 operations and 232 default
+The default `all` selection runs fifteen suites with **90 operations and 247 default
 size combinations**. The `general` suite covers integer arithmetic, interface dispatch,
 reference and typed-array allocation, list/map growth, cold string hashing, and
 string searches. String input preparation and output are outside measured
@@ -141,12 +141,15 @@ Select independent probes with `-PcomparisonSuite=<suite>`:
 | `access` | 8 | 16 | Absolute byte reads and writes, float reads and conversions, integer updates and array copies |
 | `lifecycle` | 4 | 8 | Live objects, object churn, worker startup and worker handoff |
 | `game` | 12 | 36 | Particle loops, culling, indirect reads, sorting, a grid update and vertex buffers |
-| Total | 85 | 232 | Each operation may have several sizes |
+| `simulation` | 5 | 15 | Matrix products, skinning, collisions, spatial indexing and pathfinding |
+| Total | 90 | 247 | Each operation may have several sizes |
 
 Select `-PcomparisonSuite=access` to separate the costs of direct buffer
 access and integer arithmetic from allocation. The `array-private` control
 keeps both arrays local. In `array-observed`, the target can also be read
 through a volatile field. Both cases use the same copy and checksum.
+This is a single-threaded test of publication and readback. A separate
+worker test checks the storage used when another thread can read the array.
 
 Use `-PcomparisonSuite=access -PcomparisonCases=float-.*:4096` to investigate
 float reads. `float-get` reads from a direct native-order FloatBuffer and
@@ -180,6 +183,19 @@ The C++ counterpart uses contiguous storage and a pointer cursor for relative
 operations. JVM comparisons check final positions and limits. The tests also
 check that equivalent layouts and addressing modes agree at equal round counts.
 Calibration may choose different round counts for different operations.
+
+Use `-PcomparisonSuite=simulation` for larger CPU algorithms. Select one
+case with a filter such as `-PcomparisonCases=skinning:4096`. Each operation
+runs at 64, 4096 and 65536 items. The matrix and skinning loops feed one
+result back into the next round. All five allocate their storage before timing.
+
+| Operation | Input size counts | Work per round |
+|---|---|---|
+| `matrix-4x4` | Matrices | Multiply each local 4×4 matrix by a changing parent transform |
+| `skinning` | Vertices | Blend two affine joint transforms from a 32-bone palette |
+| `collision` | Boxes | Test a moving rectangle against axis-aligned boxes |
+| `spatial-grid` | Objects | Move objects, rebuild a 32×32 linked grid and query a cell |
+| `pathfinding` | Cells | Find the shortest path to a changing goal with breadth-first search |
 
 With `-PcomparisonSuite=lifecycle`, `gc-live` traverses a live object array
 and `gc-churn` replaces a quarter of it per round. Both request collection

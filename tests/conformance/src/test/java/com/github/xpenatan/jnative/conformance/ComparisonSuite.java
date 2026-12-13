@@ -18,7 +18,8 @@ record ComparisonSuite(String id, String fixture, String referenceKey, String cp
             new ComparisonSuite("algorithms", "AlgorithmIsolation", "reference.algorithmClasses", "algorithm_isolation.cpp"),
             new ComparisonSuite("access", "AccessIsolation", "reference.accessClasses", "access_isolation.cpp"),
             new ComparisonSuite("lifecycle", "LifecycleIsolation", "reference.lifecycleClasses", "lifecycle_isolation.cpp"),
-            new ComparisonSuite("game", "GameLoops", "reference.gameClasses", "game_loops.cpp"));
+            new ComparisonSuite("game", "GameLoops", "reference.gameClasses", "game_loops.cpp"),
+            new ComparisonSuite("simulation", "SimulationLoops", "reference.simulationClasses", "simulation_loops.cpp"));
 
     static List<String> ids() {
         return SUITES.stream().map(ComparisonSuite::id).toList();

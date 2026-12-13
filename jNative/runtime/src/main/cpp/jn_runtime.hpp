@@ -755,6 +755,13 @@ inline Object* check_cast(Object* object, const char* expected, std::uint32_t ex
     if (!object || instance_of(object, expected, expected_id)) return object;
     return check_cast(object, expected);
 }
+// A single known implementor is a hint. Runtime objects and all other
+// implementations must still use the complete Java assignability check.
+inline Object* check_cast(Object* object, const char* expected, std::uint32_t expected_id,
+                          std::uint32_t implementation_id) {
+    if (object && object->type_id() == implementation_id) return object;
+    return check_cast(object, expected, expected_id);
+}
 
 class ClassInitialization {
     ::jnative::platform::Mutex mutex_;
@@ -1296,6 +1303,21 @@ public:
         elements_[index] = value;
     }
 };
+// The caller has proved the index-array span up to end. The bitwise union
+// bounds all four nonnegative indices. A failed test (including a possible
+// false negative for irregular lengths) goes back to ordered checked reads.
+inline void accumulate_indexed(std::int64_t& sum, const ConfinedArrayView<std::int32_t>& table,
+                               const std::int32_t* indices, std::int32_t& i, std::int32_t end) {
+    for (; end - i >= 4; i += 4, indices += 4) {
+        const auto a = indices[0], b = indices[1], c = indices[2], d = indices[3];
+        if (!table.covers(0, a | b | c | d)) break;
+        const std::int64_t group = static_cast<std::int64_t>(table.get_unchecked(a))
+                + table.get_unchecked(b) + table.get_unchecked(c) + table.get_unchecked(d);
+        sum = add(sum, group);
+    }
+    for (; i < end; ++i, ++indices)
+        sum = add(sum, static_cast<std::int64_t>(table.get(*indices)));
+}
 template<class T> T confined_array_get(Object* object, std::int32_t index) {
     return ConfinedArrayView<T>(object).get(index);
 }

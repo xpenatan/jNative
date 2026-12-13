@@ -83,6 +83,11 @@ class DispatchHandoffRootsTest {
                             throw new AssertionError();
                         if (spread(new Key(101)) != 101 || spread(null) != 0) throw new AssertionError();
                         if (unconditional(new Key(101)) != 102) throw new AssertionError();
+                        Object text = new String("abc");
+                        if (unconditional(text) != 96355 || unconditional(text) != 96355)
+                            throw new AssertionError();
+                        if (unconditional("") != 1 || unconditional(new String(new char[]{0})) != 1)
+                            throw new AssertionError();
                         if (unconditional(new Recursive(20)) != 102) throw new AssertionError();
                         if (!equal(new Key(101), new Key(101)) || equal(null, new Key(3)))
                             throw new AssertionError();
@@ -106,6 +111,8 @@ class DispatchHandoffRootsTest {
         var generation = builder.generate();
         Path generated = generation.request().generatedSourcesDirectory();
         String cpp = Files.readString(generated.resolve("classes/Handoff.cpp"));
+        String support = Files.readString(generated.resolve("runtime_support.cpp"));
+        assertTrue(support.contains("::jnative::try_object_hash(&result, receiver)"), support);
         assertTrue(cpp.contains("::jnative::poll_with_roots("), cpp);
         Path launcher = generated.resolve("launcher.cpp");
         String probe = """

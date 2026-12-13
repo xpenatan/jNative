@@ -83,6 +83,7 @@ class TypeChecksTest {
                             }
                             static boolean exact(Object value) { return value instanceof Child; }
                             static Child exactCast(Object value) { return (Child) value; }
+                            static Right interfaceCast(Object value) { return (Right) value; }
                             static Object exactCastOrKeep(Object value, Object kept) {
                                 try { return exactCast(value); }
                                 catch (ClassCastException expected) { System.gc(); return kept; }
@@ -126,6 +127,12 @@ class TypeChecksTest {
                                 for (Object value : values) {
                                     boolean isChild = value != null && value.getClass() == Child.class;
                                     if (exact(value) != isChild) throw new AssertionError();
+                                    try {
+                                        if (interfaceCast(value) != value || value != null && !isChild)
+                                            throw new AssertionError();
+                                    } catch (ClassCastException expected) {
+                                        if (value == null || isChild) throw expected;
+                                    }
                                     try {
                                         if (exactCast(value) != value || value != null && !isChild)
                                             throw new AssertionError();

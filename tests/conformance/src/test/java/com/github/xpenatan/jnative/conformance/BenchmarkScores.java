@@ -41,6 +41,8 @@ public final class BenchmarkScores {
             "histogram", "counting-sort", "stencil", "read-indexed", "read-relative", "write-indexed",
             "write-relative", "vertex-stream");
     private static final List<String> ALGORITHMS = List.of("prefix-sum", "lower-bound");
+    private static final List<String> SIMULATION = List.of("matrix-4x4", "skinning", "collision",
+            "spatial-grid", "pathfinding");
     private static final List<String> ACCESS = List.of("byte-put", "byte-get", "float-get", "float-sum",
             "float-array-cast", "int-update",
             "array-private", "array-observed");
@@ -193,6 +195,9 @@ public final class BenchmarkScores {
         for (String operation : GAME)
             for (int size : List.of(64, 4096, 65536))
                 cases.add(new Case("game", operation, size, 2_097_152 / size));
+        for (String operation : SIMULATION)
+            for (int size : List.of(64, 4096, 65536))
+                cases.add(new Case("simulation", operation, size, 524_288 / size));
         for (String operation : TRANSFER)
             for (int size : List.of(20, 4096, 163820))
                 cases.add(new Case("transfer", operation, size, Math.max(1, 16777216 / size)));
@@ -324,6 +329,7 @@ public final class BenchmarkScores {
         verifySmallInputs(selected, "access", ACCESS);
         verifySmallInputs(selected, "lifecycle", LIFECYCLE);
         verifySmallInputs(selected, "game", GAME);
+        verifySmallInputs(selected, "simulation", SIMULATION);
         for (String operation : ALLOCATION) {
             if (selected.stream().noneMatch(work -> work.suite().equals("allocation") && work.operation().equals(operation))) continue;
             for (int rounds : List.of(10, 73)) {

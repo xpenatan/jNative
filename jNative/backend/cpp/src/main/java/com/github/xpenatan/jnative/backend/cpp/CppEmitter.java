@@ -73,6 +73,7 @@ public final class CppEmitter implements Opcodes {
     private InliningPlan inliningPlan = InliningPlan.EMPTY;
     private Set<MethodId> protectedCallbackTargets = Set.of();
     private final Map<String, Integer> classIds = new HashMap<>();
+    private final Map<String, String> interfaceCastArguments = new HashMap<>();
     private final Map<String, Integer> stringLiterals = new LinkedHashMap<>();
     private final Map<String, Integer> classLiterals = new LinkedHashMap<>();
     private final Map<MethodId, Boolean> boundedRuntimeEffects = new HashMap<>();
@@ -102,6 +103,7 @@ public final class CppEmitter implements Opcodes {
                 call -> verifiedArraycopy(call) && !smallConstantCopy(call), this::directGeneratedTarget);
         this.arrayBorrowing = new ArrayBorrowing(program);
         this.ownedArrays = new OwnedArrays(program, arrayBorrowing);
+        if(ownedArrays.singleEntryThread()) arrayBorrowing.allowEntryThreadReads();
         this.arrayInputs = ArrayStorage.inputs(program, ownedArrays, arrayBorrowing);
         this.referenceStores = new ReferenceStores(program, ownedArrays);
         this.classInitializationEffects = new ClassInitializationEffects(program);
@@ -113,6 +115,7 @@ public final class CppEmitter implements Opcodes {
         inliningPlan = InliningPlan.EMPTY;
         protectedCallbackTargets = Set.of();
         classIds.clear();
+        interfaceCastArguments.clear();
         stringLiterals.clear();
         classLiterals.clear();
         boundedRuntimeEffects.clear();
@@ -1816,6 +1819,21 @@ public final class CppEmitter implements Opcodes {
                 + (classIds.containsKey(owner) ? ", " + className(owner) + "::class_id" : "");
     }
 
+    String castArgument(String owner) {
+        ClassNode node = program.classes().get(owner);
+        if(node == null || (node.access & ACC_INTERFACE) == 0 || !classIds.containsKey(owner))
+            return typeCheckArgument(owner);
+        return interfaceCastArguments.computeIfAbsent(owner, type -> {
+            String common = null;
+            for(String candidate : program.instantiatedClasses()) {
+                if(!classIds.containsKey(candidate) || !subtype(candidate, type)) continue;
+                if(common != null) return typeCheckArgument(type);
+                common = candidate;
+            }
+            return typeCheckArgument(type) + (common == null ? "" : ", " + className(common) + "::class_id");
+        });
+    }
+
     boolean exactTypeCheck(String owner) {
         ClassNode node = program.classes().get(owner);
         return node != null && (node.access & (ACC_FINAL | ACC_INTERFACE)) == ACC_FINAL
@@ -2343,6 +2361,7 @@ public final class CppEmitter implements Opcodes {
             // classes sharing a collecting implementation. Adding a cold subtype
             // must not force an indirect jump table for otherwise tiny leaf calls.
             for(var group : List.of(boundedTargets, targets)) {
+                if(group == targets) emitRuntimeAttempt(call, arguments.length);
                 if(group.isEmpty()) continue;
                 line("    switch (receiver->type_id()) {");
                 for(var entry : group.entrySet()) {
@@ -2408,6 +2427,21 @@ public final class CppEmitter implements Opcodes {
     }
 
     private record DispatchArguments(String receiver, List<String> arguments) {}
+
+    // Generated leaf overrides come first. A runtime object may then
+    // answer through its bounded helper without visiting collecting
+    // targets. A miss still takes the normal managed call.
+    private void emitRuntimeAttempt(MethodId call, int argumentCount) {
+        String attempt = boundedRuntimeAttempt(call);
+        if(!attempt.isEmpty()) {
+            line("    if (receiver->type_id() == 0) {");
+            line("        " + type(Type.getReturnType(call.descriptor())) + " result;");
+            StringBuilder invoke = new StringBuilder("        if (::").append(attempt).append("(&result, receiver");
+            for(int i = 0; i < argumentCount; ++i) invoke.append(", arg").append(i);
+            line(invoke + ")) return result;");
+            line("    }");
+        }
+    }
 
     /** Registration belongs to the selected branch, after noncollecting type selection. */
     private DispatchArguments dispatchArguments(Type[] arguments, boolean rooted, String indent) {

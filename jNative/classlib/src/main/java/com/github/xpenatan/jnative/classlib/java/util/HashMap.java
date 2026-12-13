@@ -231,10 +231,12 @@ public class HashMap<K, V> extends AbstractMap<K, V>
         @SuppressWarnings("unchecked")
         public T next() {
             check();
-            if(next == null) throw new NoSuchElementException();
-            last = next;
-            next = next.after;
-            return (T)(mode == 0 ? last.key : mode == 1 ? last.value : last);
+            Node<K, V> current = next;
+            if(current == null) throw new NoSuchElementException();
+            last = current;
+            next = current.after;
+            if(mode == 2) return (T)current;
+            return (T)(mode == 0 ? current.key : current.value);
         }
 
         public void remove() {
