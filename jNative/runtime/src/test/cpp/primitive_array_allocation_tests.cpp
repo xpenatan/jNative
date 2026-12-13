@@ -219,6 +219,48 @@ void reference_allocation() {
                 "Reference array allocation/adoption failure leaked or published its block");
     }
 }
+void medium_array_reuse() {
+    using namespace jnative;
+    auto& heap = Heap::instance();
+    auto arena = current_thread()->arena;
+    heap.collect();
+    arena->trim(0);
+    using Ints = PrimitiveArray<std::int32_t>;
+    const auto size = Ints::allocation_size(256);
+    const auto fresh = [] { return static_cast<Ints*>(new_array("[I", 256)); };
+    {
+        auto hole = managed_allocate(size);
+        LocalRoot<Ints> survivor(fresh());
+        survivor.get()->elements[0].set(123);
+        auto raw = static_cast<unsigned char*>(managed_allocate(size));
+        std::memset(raw, 0x5a, size);
+        auto dead = fresh();
+        std::weak_ptr<Monitor> monitor = dead->monitor();
+        dead->elements[255].set(-1);
+        fresh()->elements[255].set(-1);
+        managed_deallocate(hole);
+        heap.collect();
+        require(monitor.expired(), "Dead array retained its monitor");
+        require(heap.statistics().first == 1, "Raw block or unrooted array counted as live");
+        Ints* arrays[16];
+        for (int i = 0; i < 16; ++i) {
+            arrays[i] = fresh();
+            require(arrays[i]->elements[255].get() == 0, "Dirty slot reused without clearing");
+            arrays[i]->elements[255].set(i + 1);
+        }
+        for (int i = 0; i < 16; ++i)
+            require(arrays[i]->elements[255].get() == i + 1, "Reused array slots overlap");
+        heap.collect();
+        require(survivor.get()->elements[0].get() == 123, "Lost a live array during reuse");
+        for (std::size_t i = 0; i < size; ++i)
+            require(raw[i] == 0x5a, "Swept an unowned slot");
+        managed_deallocate(raw);
+    }
+    heap.collect();
+    arena->trim(0);
+    require(arena->reserved_bytes() == 0, "Medium array pages leaked");
+}
+
 void allocator_contracts() {
     using namespace jnative;
     auto arena = current_thread()->arena;
@@ -402,6 +444,7 @@ int main() {
         single_allocation<float, true>("[F");
         single_allocation<double, true>("[D");
         reference_allocation();
+        medium_array_reuse();
         allocator_contracts();
         std::cout << "array allocation contracts passed\n";
         return 0;
