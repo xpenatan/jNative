@@ -246,17 +246,19 @@ void allocator_contracts() {
         for (auto required : {stride / 2 + sizeof(void*) + 1, compact, compact + 1,
                               intermediate, intermediate + 1, stride}) {
             auto block = managed_allocate(required - sizeof(void*));
-            const auto expected = required <= compact ? compact : required <= intermediate ? intermediate : stride;
+            const auto expected = stride <= 16384 && required <= compact ? compact
+                    : required <= intermediate ? intermediate : stride;
             require(managed_allocation_size(block) == expected,
                     "Incorrect size class at pooled allocation boundary");
             managed_deallocate(block);
         }
         arena->trim(0);
     }
-    for (std::size_t payload : {512, 1024, 4096, 16384, 65536}) {
+    for (std::size_t payload : {512, 1024, 4096, 8192, 16384, 32768, 65536}) {
         auto block = managed_allocate(payload + 48);
-        require(managed_allocation_size(block) == payload + 64,
-                "Power-of-two array payload wasted a full size class");
+        const auto padding = payload < 16384 ? 64 : payload / 4;
+        require(managed_allocation_size(block) == payload + padding,
+                "Unexpected padding for a power-of-two array payload");
         managed_deallocate(block);
     }
     for (std::size_t size : {632, 633, 1016, 1017, 1272, 1273, 2040, 2041, 2552, 2553, 4088, 4089, 8184, 8185,

@@ -5,6 +5,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Set;
 
 public class LocalCollectionLoops {
     static void require(boolean condition) {
@@ -26,6 +27,11 @@ public class LocalCollectionLoops {
 
     static void empty(HashMap<Integer, Integer> map) {
         var iterator = map.entrySet().iterator();
+        iterator.next();
+    }
+
+    static void first(Set<Map.Entry<Integer, Integer>> entries) {
+        var iterator = entries.iterator();
         iterator.next();
     }
 
@@ -90,6 +96,10 @@ public class LocalCollectionLoops {
     public static void main(String[] args) {
         checkMap(new HashMap<>());
         checkMap(new LinkedHashMap<>());
+        try {
+            first(null);
+            throw new AssertionError();
+        } catch(NullPointerException expected) {}
         var list = new CountingList();
         Object marker = new Object();
         require(append(null, 1, 0, marker) == 1);

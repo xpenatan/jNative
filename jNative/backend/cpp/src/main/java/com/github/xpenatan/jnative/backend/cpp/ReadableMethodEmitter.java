@@ -2058,7 +2058,9 @@ final class ReadableMethodEmitter {
         // The null check follows evaluation of all arguments, as on the JVM.
         // Success cannot collect. A failure unwinds, and handler-visible references
         // are retained separately by exceptional liveness, just like field checks.
-        if(receiver != null && !receiver.receiver
+        // start() leaves a non-null map in the single-assignment iterator
+        // slot. The view passed to the factory still needs its own check.
+        if(receiver != null && !receiver.receiver && !localCursorRead(call)
                 && (receiver.expression == null || receiver.expression.directLocal == null
                         || !receiver.type.equals(receiver.expression.directLocal.type)
                         || checkedReceiverReads.add(receiver.expression.readIdentity))) {
@@ -3191,6 +3193,10 @@ final class ReadableMethodEmitter {
                         && (f.access & ACC_STATIC) != 0);
     }
 
+    private boolean localCursorRead(MethodInsnNode call) {
+        return call.owner.equals("java/util/Iterator") && entryOperations.containsKey(call);
+    }
+
     // A local entry cursor returns the actual Node, which implements
     // Map.Entry. The same-block requirement excludes alternate producers.
     private boolean localEntryCast(Block current, int index) {
@@ -3222,7 +3228,7 @@ final class ReadableMethodEmitter {
                 if(managedEffects && instruction instanceof MethodInsnNode call) {
                     // Only the lowered iterator operations have constant work
                     // on success. A failure exits this handler-free method.
-                    if(entryOperations.containsKey(call) && call.owner.equals("java/util/Iterator")) {
+                    if(localCursorRead(call)) {
                         if((count += 16) > 256) return false;
                         continue;
                     }

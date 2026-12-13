@@ -66,9 +66,8 @@ class ManagedArena {
     static constexpr std::size_t small_bins = small_limit / 16 + 1;
     // Reuse individual large blocks up to the default allocation working set.
     static constexpr std::size_t pooled_limit = 4 * 1024 * 1024 - sizeof(void*);
-    // Allow one cache line for both headers on a power-of-two payload.
-    // Keep the existing intermediate and full classes for other sizes.
-    // The extra line also staggers adjacent headers across cache sets.
+    // Allow one cache line for both headers on power-of-two payloads in
+    // directly swept pages. Retain the wider spacing of queued arrays.
     static constexpr std::size_t bin_count = small_bins + 3 * 13;
     Page* available_[bin_count]{};
     Page* pages_ = nullptr;
@@ -106,7 +105,7 @@ class ManagedArena {
             stride = std::size_t(1) << shift;
             const auto compact = stride / 2 + 64;
             const auto intermediate = stride / 2 + stride / 8;
-            if (required <= compact) stride = compact;
+            if (stride <= page_bytes && required <= compact) stride = compact;
             else if (required <= intermediate) {
                 ++bin;
                 stride = intermediate;

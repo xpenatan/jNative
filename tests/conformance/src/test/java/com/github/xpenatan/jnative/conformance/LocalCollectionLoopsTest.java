@@ -38,6 +38,7 @@ class LocalCollectionLoopsTest {
                 + Files.readString(directory.resolve("classes/LocalCollectionLoops.cpp"));
         assertTrue(body(cpp, "walk").contains("LocalEntryCursor<"), body(cpp, "walk"));
         assertTrue(body(cpp, "walk").contains(".advance("));
+        assertTrue(body(cpp, "first").contains("LocalEntryCursor<"), body(cpp, "first"));
         for(String name : List.of("escape", "alias", "removeFirst")) {
             assertFalse(body(cpp, name).contains("LocalEntryCursor<"), name);
         }
