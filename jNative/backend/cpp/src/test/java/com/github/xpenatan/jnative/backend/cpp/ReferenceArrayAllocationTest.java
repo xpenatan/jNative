@@ -77,12 +77,12 @@ class ReferenceArrayAllocationTest {
                 null, null, "arrays", BuildType.DEBUG, false);
         var emitter = new CppEmitter();
         String generated = emitter.emit(new BytecodeCompiler().compile(request), request).get("classes/ArrayMetadata.cpp");
-        assertTrue(generated.contains("::jnative::ReferenceArray::create(size, \"[LArrayMetadata$Element;\","), generated);
-        assertTrue(generated.contains("::jnative::ReferenceArray::create(size, \"[Ljava/lang/String;\", 0)"), generated);
-        assertTrue(generated.contains("::jnative::ReferenceArray::create(size, \"[Ljava/lang/Object;\", 0)"), generated);
-        assertTrue(generated.contains("::jnative::ReferenceArray::create(size, \"[[LArrayMetadata$Element;\", 0)"), generated);
+        assertTrue(generated.contains("::jnative::ReferenceArray::create_literal(size, \"[LArrayMetadata$Element;\","), generated);
+        assertTrue(generated.contains("::jnative::ReferenceArray::create_literal(size, \"[Ljava/lang/String;\", 0)"), generated);
+        assertTrue(generated.contains("::jnative::ReferenceArray::create_literal(size, \"[Ljava/lang/Object;\", 0)"), generated);
+        assertTrue(generated.contains("::jnative::ReferenceArray::create_literal(size, \"[[LArrayMetadata$Element;\", 0)"), generated);
         assertFalse(generated.contains("::jnative::new_array("), generated);
         assertTrue(emitter.readabilityFallbacks().stream().anyMatch(failure -> failure.toString().contains("fallback")));
-        assertTrue(generated.matches("(?s).*ReferenceArray::create\\(stack[^;]+\\\"\\[LArrayMetadata\\$Element;\\\", [^;]+::class_id\\).*"), generated);
+        assertTrue(generated.matches("(?s).*ReferenceArray::create_literal\\(stack[^;]+\\\"\\[LArrayMetadata\\$Element;\\\", [^;]+::class_id\\).*"), generated);
     }
 }

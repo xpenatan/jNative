@@ -292,8 +292,11 @@ class BoundedCallLoopPollingTest {
             assertTrue(body.contains(".get("), body); // guard failure remains checked
         }
         String mutate = body(cpp, "PollCalls", "mutate");
-        assertTrue(mutate.contains(".set(") || mutate.contains("::jnative::array_set<"), mutate);
-        assertFalse(mutate.contains("set_unchecked("), mutate);
+        // The caller cannot prove bounds for the alias. The callee must
+        // check the read before reusing its proof for the matching store.
+        int checked = mutate.indexOf("a_elements.get(i)");
+        assertTrue(checked >= 0 && mutate.indexOf("a_elements.set_unchecked(i,") > checked, mutate);
+        assertFalse(mutate.contains("get_unchecked("), mutate);
         String rows = body(cpp, "PollCalls", "rowReplacement");
         assertTrue(rows.contains("rows_elements.get_unchecked("), rows);
         assertTrue(rows.contains("::jnative::array_get<"), rows);

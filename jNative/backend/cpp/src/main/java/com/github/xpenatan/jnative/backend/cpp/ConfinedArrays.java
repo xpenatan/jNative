@@ -29,6 +29,7 @@ final class ConfinedArrays extends BasicInterpreter {
     private final Set<AbstractInsnNode> borrowed =
             Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<AbstractInsnNode, AbstractInsnNode> uses = new IdentityHashMap<>();
+    private final Map<AbstractInsnNode, AbstractInsnNode> parents = new IdentityHashMap<>();
     private final Map<AbstractInsnNode, JavaIntRange> bounds = new IdentityHashMap<>();
     private final ArrayBorrowing borrowing;
 
@@ -76,9 +77,38 @@ final class ConfinedArrays extends BasicInterpreter {
         } catch(AnalyzerException ignored) {
             return Facts.EMPTY;
         }
+        // A swap or conditional choice joins allocation sites. Resolve the
+        // complete groups after data flow, so a later escape affects earlier
+        // uses too. Reads within a group may alias and must not be reordered.
+        for(AbstractInsnNode allocation : Set.copyOf(analysis.escaped))
+            analysis.escaped.add(analysis.origin(allocation));
+        analysis.uses.replaceAll((use, allocation) -> analysis.origin(allocation));
         analysis.uses.values().removeIf(analysis.escaped::contains);
         analysis.bounds.keySet().retainAll(analysis.uses.keySet());
         return new Facts(Map.copyOf(analysis.uses), Map.copyOf(analysis.bounds), Set.copyOf(analysis.borrowed));
+    }
+
+    private AbstractInsnNode origin(AbstractInsnNode allocation) {
+        AbstractInsnNode root = allocation;
+        while(parents.containsKey(root)) root = parents.get(root);
+        if(root != allocation) parents.put(allocation, root);
+        return root;
+    }
+
+    private void join(AbstractInsnNode left, AbstractInsnNode right) {
+        if(left == right) return;
+        if(((IntInsnNode)left).operand != ((IntInsnNode)right).operand) {
+            escaped.add(left);
+            escaped.add(right);
+            return;
+        }
+        AbstractInsnNode a = origin(left), b = origin(right);
+        if(a != b) {
+            parents.put(b, a);
+            // A group no longer describes a single scalar-replaceable array.
+            borrowed.add(a);
+            borrowed.add(b);
+        }
     }
 
     private void escape(BasicValue value) {
@@ -88,10 +118,7 @@ final class ConfinedArrays extends BasicInterpreter {
     private void use(AbstractInsnNode instruction, BasicValue value) {
         if(value instanceof ArrayValue array) {
             AbstractInsnNode previous = uses.put(instruction, array.allocation);
-            if(previous != null && previous != array.allocation) {
-                escaped.add(previous);
-                escaped.add(array.allocation);
-            }
+            if(previous != null && previous != array.allocation) join(previous, array.allocation);
         }
     }
 
@@ -207,14 +234,22 @@ final class ConfinedArrays extends BasicInterpreter {
         if (left instanceof IntValue first && right instanceof IntValue second)
             return new IntValue(first.range.merge(second.range));
         if(left instanceof ArrayValue || right instanceof ArrayValue) {
-            if(left instanceof ArrayValue first
-                    && right instanceof ArrayValue second
-                    && first.allocation == second.allocation) return left;
+            // A temporary introduced inside the loop (e.g. a swap slot)
+            // is dead at the header when the incoming verifier slot is TOP.
+            if(left == BasicValue.UNINITIALIZED_VALUE || right == BasicValue.UNINITIALIZED_VALUE)
+                return BasicValue.UNINITIALIZED_VALUE;
+            if(left instanceof ArrayValue first && right instanceof ArrayValue second
+                    && ((IntInsnNode)first.allocation).operand == ((IntInsnNode)second.allocation).operand) {
+                join(first.allocation, second.allocation);
+                return left;
+            }
+            // Keep conflicting reference flows distinct from a dead slot.
+            // A later private array joining this value must also escape.
+            escape(left);
+            escape(right);
+            if(left.isReference() && right.isReference()) return BasicValue.REFERENCE_VALUE;
         }
         else if(left.equals(right)) return left;
-        // A mixture of allocations, incoming arrays or null must use the uniform atomic layout.
-        escape(left);
-        escape(right);
         return super.merge(left, right);
     }
 

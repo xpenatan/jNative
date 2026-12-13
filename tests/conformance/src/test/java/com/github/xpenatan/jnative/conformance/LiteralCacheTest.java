@@ -33,6 +33,14 @@ class LiteralCacheTest {
                             }
                             static Class<?> type() { return Uninitialized.class; }
                             static Class<?> primitiveType() { return int.class; }
+                            static Object collected() { System.gc(); return new Object(); }
+                            static void verify(String text, Class<?> type, Object other) {
+                                if (text != First.text() || type != type() || other == null)
+                                    throw new AssertionError();
+                            }
+                            static void throughCollection() {
+                                verify("shared identity", Uninitialized.class, collected());
+                            }
                             static class First {
                                 static final String constant = "shared identity";
                                 static String text() { return "shared identity"; }
@@ -47,6 +55,7 @@ class LiteralCacheTest {
                                 static String surrogate() { return "\\uD800x\\uDC00"; }
                             }
                             public static void main(String[] args) throws Exception {
+                                throughCollection();
                                 Class<?> retainedClass = type();
                                 Class<?>[] classResults = new Class<?>[8];
                                 String[] results = new String[8];
@@ -118,6 +127,10 @@ class LiteralCacheTest {
         var generated = builder.generate();
         Path output = generated.request().generatedSourcesDirectory();
         assertTrue(Files.isRegularFile(output.resolve("class_literals.cpp")));
+        String literalCall = ProcessHarness.generatedMethodBodies(output, "Literals").get("throughCollection");
+        assertTrue(literalCall.contains("string_literals") && literalCall.contains("class_literals"), literalCall);
+        assertTrue(literalCall.lines().noneMatch(line -> line.contains("Root")
+                && (line.contains("string_literals") || line.contains("class_literals"))), literalCall);
         String effects = Files.readString(output.resolve("method-effects.tsv"));
         assertTrue(effects.contains("Literals.type()Ljava/lang/Class;\ttrue\t"), effects);
         assertTrue(effects.contains("Literals.primitiveType()Ljava/lang/Class;\ttrue\t"), effects);

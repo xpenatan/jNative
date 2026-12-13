@@ -143,6 +143,22 @@ void reference_allocation() {
     // Initialize immutable type metadata before injecting allocation failures.
     new_array("[Ljava/lang/Object;", 0);
     heap.collect();
+    {
+        static constexpr char name[] = "[Ljava/lang/Object;";
+        char dynamic_name[] = "[Ljava/lang/Object;";
+        LocalRoot<ReferenceArray> literal(ReferenceArray::create_literal(33, name, 0));
+        LocalRoot<ReferenceArray> copied(ReferenceArray::create(33, dynamic_name, 0));
+        dynamic_name[2] = 'x';
+        require(literal.get()->type_name() == name, "Generated descriptor was copied");
+        require(managed_allocation_size(literal.get()) < managed_allocation_size(copied.get()),
+                "Literal descriptor still reserves per-array storage");
+        reference_set(literal.get(), 32, copied.get());
+        heap.collect();
+        require(literal.get()->accepts_any_reference && literal.get()->type_name() == name
+                && reference_get(literal.get(), 32) == copied.get(), "Generated array changed during collection");
+        require(std::strcmp(copied.get()->type_name(), name) == 0, "Dynamic descriptor was borrowed");
+    }
+    heap.collect();
     queue.reserve(16);
     for (const char* descriptor : {"[Ljava/lang/Object;", "[Ljava/lang/String;", "[[Ljava/lang/String;", "[Ltest/LongUnregisteredDescriptor;"}) {
         for (std::int32_t size : {0, 1, 33, 257, 8193}) {
@@ -220,7 +236,13 @@ void allocator_contracts() {
     require(arena->reserved_bytes() == 0, "Empty allocation pages were retained");
     // Medium size-class edges and the system-allocation fallback retain their
     // size metadata, alignment and neighbors through reuse.
-    for (std::size_t size : {1016, 1017, 2040, 2041, 4088, 4089, 8184, 8185,
+    for (std::size_t payload : {512, 1024, 4096, 16384, 65536}) {
+        auto block = managed_allocate(payload + 48);
+        require(managed_allocation_size(block) == payload + payload / 4,
+                "Power-of-two array payload wasted a full size class");
+        managed_deallocate(block);
+    }
+    for (std::size_t size : {632, 633, 1016, 1017, 1272, 1273, 2040, 2041, 2552, 2553, 4088, 4089, 8184, 8185,
             16376, 16377, 32760, 32761, 65528, 65529, 131073}) {
         void* blocks[40];
         for (int pass = 0; pass < 2; ++pass) {

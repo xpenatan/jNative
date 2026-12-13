@@ -42,11 +42,14 @@ public class ArrayList<E> extends AbstractList<E>
     }
 
     private void grow(int capacity) {
-        int size = values.length + (values.length >> 1) + 1;
+        // An append to a full Integer.MAX_VALUE-sized list wraps count + 1.
+        if(capacity < 0) throw new OutOfMemoryError();
+        int length = values.length;
+        int size = length + (length >> 1) + 1;
         if(defaultCapacity && size < 10) size = 10;
         if(size < capacity) size = capacity;
         Object[] grown = new Object[size];
-        System.arraycopy(values, 0, grown, 0, count);
+        if(count != 0) System.arraycopy(values, 0, grown, 0, count);
         values = grown;
         defaultCapacity = false;
     }
@@ -75,17 +78,16 @@ public class ArrayList<E> extends AbstractList<E>
 
     @Override
     public boolean add(E value) {
-        if(count == Integer.MAX_VALUE) throw new OutOfMemoryError();
-        if(count == values.length) grow(count + 1);
-        values[count] = value;
-        ++count;
+        int index = count;
+        if(index == values.length) grow(index + 1);
+        values[index] = value;
+        count = index + 1;
         ++modCount;
         return true;
     }
 
     public void add(int index, E value) {
         if(index < 0 || index > count) throw new IndexOutOfBoundsException();
-        if(count == Integer.MAX_VALUE) throw new OutOfMemoryError();
         if(count == values.length) grow(count + 1);
         if(index < count) System.arraycopy(values, index, values, index + 1, count - index);
         values[index] = value;

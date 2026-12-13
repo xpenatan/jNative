@@ -129,6 +129,12 @@ public class NativeMaps {
         }
         for (char value = 0; value < 128; value++)
             require(Character.valueOf(value) == Character.valueOf(value));
+        for (int value : new int[] {Integer.MIN_VALUE, -129, -128, 127, 128, Integer.MAX_VALUE}) {
+            require(Integer.valueOf(value).intValue() == value);
+            require(Short.valueOf((short)value).shortValue() == (short)value);
+        }
+        for (long value : new long[] {Long.MIN_VALUE, -129, -128, 127, 128, 1L << 32, Long.MAX_VALUE})
+            require(Long.valueOf(value).longValue() == value);
     }
 
     static void hashCallbacks() {

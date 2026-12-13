@@ -226,7 +226,6 @@ final class ReadableMethodEmitter {
                         }
             }
             referenceAliases = referenceAliases();
-            analyzeTemporaryRoots();
             analyzeReferenceLiveness();
             if(deferredRoots) {
                 for(Block current : blocks)
@@ -789,39 +788,6 @@ final class ReadableMethodEmitter {
         }
     }
 
-    /**
-     * A block-local temporary only needs a root if a collection can occur before its last use.
-     * Throwing checks cannot resume in a method without handlers. Shared values, monitors and
-     * handlers stay conservative; their exceptional/control-flow liveness is not block-local.
-     */
-    private void analyzeTemporaryRoots() {
-        if(!rootedReferences
-                || !method.bytecode().tryCatchBlocks.isEmpty()
-                || !monitorEntries.isEmpty()
-                || (method.bytecode().access & ACC_SYNCHRONIZED) != 0) return;
-        Map<String, Local> byName = new HashMap<>();
-        for(Local local : locals.values()) byName.put(local.name, local);
-        for(Block current : blocks) {
-            Set<Object> live = new HashSet<>(), required = new HashSet<>();
-            for(int i = current.steps.size() - 1; i >= 0; --i) {
-                Step step = current.steps.get(i);
-                Set<Object> liveAfter = new HashSet<>(live);
-                if(step.kind == Kind.STORE) live.remove(step.local);
-                if(step.kind == Kind.LET || step.kind == Kind.EDGE) live.remove(step.value.canonical());
-                addReferenceUses(step.expression, live, byName);
-                if(step.expression.collects()) {
-                    Set<Object> boundary = new HashSet<>(live);
-                    boundary.removeAll(handoffOperands(current, step, liveAfter, byName));
-                    required.addAll(boundary);
-                }
-            }
-            for(Step definition : current.steps)
-                if(definition.kind == Kind.LET && !definition.value.shared
-                        && !required.contains(definition.value.canonical()))
-                    definition.value.rootedReferences = false;
-        }
-    }
-
     private void addReferenceUses(Expr expression, Set<Object> live, Map<String, Local> byName) {
         Map<Value, Integer> values = new IdentityHashMap<>();
         expression.uses(values);
@@ -955,8 +921,12 @@ final class ReadableMethodEmitter {
                 local.rootedReferences = required.contains(local);
         for(Block current : blocks)
             for(Step step : current.steps)
-                if(step.value != null && reference(step.value.type))
-                    step.value.rootedReferences = required.contains(step.value.canonical());
+                if(step.value != null && reference(step.value.type)) {
+                    // String and class literals are already rooted by the runtime
+                    // interner. Keep merged and mutable slots conservative.
+                    boolean interned = step.kind == Kind.LET && !step.value.shared && step.expression.internedLiteral;
+                    step.value.rootedReferences = !interned && required.contains(step.value.canonical());
+                }
         for(Value value : sharedValues) value.rootedReferences = required.contains(value.canonical());
     }
 
@@ -1702,12 +1672,12 @@ final class ReadableMethodEmitter {
         else if(constant instanceof Double value)
             constant(Type.DOUBLE_TYPE, floating(value, false));
         else if(constant instanceof String value)
-            push(OBJECT, "text", Expr.text(backend.stringLiteral(value), JavaEffects.READ));
+            push(OBJECT, "text", Expr.literal(backend.stringLiteral(value)));
         else if(constant instanceof Type value)
             push(
                     OBJECT,
                     "class_type",
-                    Expr.text(backend.classLiteral(value), JavaEffects.READ));
+                    Expr.literal(backend.classLiteral(value)));
         else fail("constant has no structured lowering");
     }
 
@@ -2336,6 +2306,10 @@ final class ReadableMethodEmitter {
             }
             return;
         }
+        ArrayRead reusable = new ArrayRead(kind, readIdentity(array), readIdentity(index));
+        // A preceding access to the same array and index in this block
+        // already proved its bounds. Keep the store and all value effects.
+        boolean checkedIndex = put && arrayReads.containsKey(reusable);
         if (put) {
             // Primitive payload stores do not affect Object[] entries. Keep
             // other primitive snapshots only if typed range/alias facts prove disjointness.
@@ -2343,7 +2317,6 @@ final class ReadableMethodEmitter {
             else arrayReads.entrySet().removeIf(entry -> entry.getKey().kind != 4
                     && !confinedFacts.disjoint(entry.getValue().access, instruction));
         }
-        ArrayRead reusable = new ArrayRead(kind, readIdentity(array), readIdentity(index));
         if(!put) {
             ArraySnapshot earlier = arrayReads.get(reusable);
             if(earlier != null) {
@@ -2392,7 +2365,7 @@ final class ReadableMethodEmitter {
                             if(kind != 5 && (kind != 4 || !put) && view != null)
                                 return view
                                         + (put ? ".set" : ".get")
-                                        + (uncheckedArrayViews.contains(key) ? "_unchecked(" : "(")
+                                        + (checkedIndex || uncheckedArrayViews.contains(key) ? "_unchecked(" : "(")
                                         + v.get(1)
                                         + (put ? ", " + stored : "")
                                         + ")";
@@ -2780,6 +2753,7 @@ final class ReadableMethodEmitter {
         int comparisonOpcode = -1;
         boolean passThrough;
         boolean identityReference;
+        boolean internedLiteral;
 
         Expr(
                 List<Value> values,
@@ -2794,6 +2768,12 @@ final class ReadableMethodEmitter {
 
         static Expr text(String text, JavaEffects effects) {
             return new Expr(List.of(), ignored -> text, effects, Set.of());
+        }
+
+        static Expr literal(String value) {
+            Expr result = text(value, JavaEffects.READ);
+            result.internedLiteral = true;
+            return result;
         }
 
         static Expr use(Value value) {
@@ -4411,6 +4391,8 @@ final class ReadableMethodEmitter {
                         + end + " - " + guard.counter.read() + ", " + sum.read() + ");");
                 out.line(indent + 1, guard.counter.name + " = " + end + ";");
             } else {
+                if(headerUpdate && cursor == null)
+                    out.writeIntegerVectors(loop, counted, guard, end, indent + 1);
                 out.beginLoopBody(indent + 1, guard.counter.read() + " < " + end, counted, headerUpdate, cursor);
                 out.reset();
                 out.writeLoopBody(body, indent + 2, counted, headerUpdate, cursor);
@@ -5025,7 +5007,8 @@ final class ReadableMethodEmitter {
             List<Step> steps = body.steps;
             if(steps.size() < 2 || steps.size() > 32 || steps.getLast() != counted.update) return null;
             Step store = steps.get(steps.size() - 2);
-            if(store.kind != Kind.EFFECT || !store.expression.arrayStore) return null;
+            if(store.kind != Kind.EFFECT || !store.expression.arrayStore
+                    || !"float".equals(store.expression.arrayElement)) return null;
             VectorBody vector = new VectorBody(guard);
             Step index = null;
             for(int i = 0; i < steps.size() - 2; ++i) {
@@ -5054,15 +5037,99 @@ final class ReadableMethodEmitter {
             return new VectorLoop(condition.toString(), vector.lines, index);
         }
 
+        // Process complete groups within the current safepoint budget. A
+        // scalar tail handles short spans and leaves live locals up to date.
+        private void writeIntegerVectors(Loop loop, CountedLoop counted, LoopGuard guard, String end, int indent) {
+            if(guard.condition == null || guard.step != 1 || guard.arrays.size() < 2
+                    || loop.members.size() != 2 || counted.update.local != guard.counter) return;
+            Block body = loop.header.yes == loop.exit ? loop.header.no : loop.header.yes;
+            List<Step> steps = body.steps;
+            if(steps.size() < 2 || steps.size() > 32 || steps.getLast() != counted.update) return;
+            Step store = steps.get(steps.size() - 2);
+            if(store.kind != Kind.EFFECT || !store.expression.arrayStore
+                    || !"std::int32_t".equals(store.expression.arrayElement)) return;
+            VectorBody vector = new VectorBody(guard);
+            List<Step> definitions = steps.subList(0, steps.size() - 2);
+            // An index must depend only on the induction variable and
+            // loop invariants, never on a per-iteration temporary.
+            for(Step step : definitions) {
+                if(step.kind == Kind.STORE && step.local != guard.counter && step.local.type.equals(Type.INT_TYPE))
+                    vector.state.locals.put(step.local, null);
+                else if(step.kind != Kind.LET || step.value.shared) return;
+            }
+            for(Step step : definitions) {
+                String value = vector.integer(step.expression);
+                if(value == null) return;
+                String variable;
+                if(step.kind == Kind.LET) {
+                    variable = step.value.name;
+                    vector.loads.put(step.value.canonical(), variable);
+                } else {
+                    variable = name(step.local.name + "_lanes");
+                    if(vector.temporaries.put(step.local, variable) != null) return;
+                }
+                vector.lines.add("const auto " + variable + " = " + value + ";");
+            }
+            String target = vector.address(store.expression);
+            String value = vector.integer(store.expression.values.get(2));
+            if(target == null || value == null || vector.inputs.isEmpty()
+                    || vector.inputs.contains(vector.destination)) return;
+            List<String> checks = new ArrayList<>();
+            for(String input : vector.inputs)
+                checks.add(vector.destination + ".object() != " + input + ".object()");
+            String i = guard.counter.read();
+            String limit = vector.temporaries.isEmpty() ? " >= 4" : " > 4";
+            line(indent, "if (" + String.join(" && ", checks) + ") {");
+            line(indent + 1, "for (; " + end + " - " + i + limit + "; " + i + " += 4) {");
+            for(String declaration : vector.lines) line(indent + 2, declaration);
+            line(indent + 2, "(" + value + ").store(" + target + ");");
+            line(indent + 1, "}");
+            line(indent, "}");
+        }
+
         private final class VectorBody {
             final LoopGuard guard;
             final RangeState state = new RangeState();
             final Map<Value, String> loads = new IdentityHashMap<>();
+            final Map<Local, String> temporaries = new IdentityHashMap<>();
             final Set<String> inputs = new LinkedHashSet<>();
             final List<String> lines = new ArrayList<>();
             String destination;
 
             VectorBody(LoopGuard guard) { this.guard = guard; }
+
+            String integer(Value value) {
+                Expr expr = inlined(value);
+                return expr == null ? loads.get(value.canonical()) : integer(expr);
+            }
+
+            String integer(Expr expr) {
+                if(expr.passThrough) return integer(expr.values.getFirst());
+                if(expr.directLocal != null) return temporaries.get(expr.directLocal);
+                if(expr.integerConstant != null) return "::jnative::Int4::broadcast(" + expr.code() + ")";
+                if("std::int32_t".equals(expr.arrayElement)) return load(expr);
+                int op = expr.integerOperation;
+                if(op != IADD && op != ISUB && op != IMUL && op != ISHL && op != IUSHR) return null;
+                Value a = expr.values.getFirst(), b = expr.values.getLast();
+                if(op == IADD || op == ISUB) {
+                    String left = integer(a), right = integer(b);
+                    if(left == null || right == null) return null;
+                    return "(" + left + (op == IADD ? " + " : " - ") + right + ")";
+                }
+                // Java masks shift counts. Multiplication by a power of two
+                // is the same left shift even if the product wraps.
+                if(op == IMUL && readIdentity(a) instanceof Integer) {
+                    Value swap = a;
+                    a = b;
+                    b = swap;
+                }
+                if(!(readIdentity(b) instanceof Integer constant)) return null;
+                if(op == IMUL && Integer.bitCount(constant) != 1) return null;
+                int shift = op == IMUL ? Integer.numberOfTrailingZeros(constant) : constant & 31;
+                String value = integer(a);
+                if(value == null || shift == 0) return value;
+                return "(" + value + ")." + (op == IUSHR ? "shift_right" : "shift_left") + "<" + shift + ">()";
+            }
 
             String operand(Value value) {
                 Expr expr = inlined(value);
@@ -5079,20 +5146,22 @@ final class ReadableMethodEmitter {
             }
 
             String address(Expr expr) {
-                if(!"float".equals(expr.arrayElement)) return null;
-                ArrayViewKey key = arrayViewKey(expr.values.getFirst(), "float");
+                boolean integer = "std::int32_t".equals(expr.arrayElement);
+                if(!integer && !"float".equals(expr.arrayElement)) return null;
+                ArrayViewKey key = arrayViewKey(expr.values.getFirst(), expr.arrayElement);
                 Affine offset = state.value(expr.values.get(1));
                 if(key == null || !key.confined || key.local == null || !guard.arrays.contains(key)
                         || offset == null) return null;
                 String view = arrayViews.get(key);
                 long stride = offset.terms.getOrDefault(guard.counter, 0L);
-                String index = firstLane(offset);
+                String index = integer ? expr.values.get(1).code() : firstLane(offset);
                 String address = view + ".address_unchecked(" + index + ")";
                 if(expr.arrayStore) {
                     destination = view;
                     return stride == 1 ? address : null;
                 }
                 inputs.add(view);
+                if(integer) return stride == 1 ? "::jnative::Int4::load(" + address + ")" : null;
                 if(stride == 0) return "::jnative::Float4::broadcast(" + view + ".get_unchecked(" + index + "))";
                 return stride == 1 ? "::jnative::Float4::load(" + address + ")" : null;
             }

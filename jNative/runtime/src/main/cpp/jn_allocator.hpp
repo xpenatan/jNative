@@ -61,7 +61,10 @@ class ManagedArena {
     static constexpr std::size_t small_bins = small_limit / 16 + 1;
     // Reuse individual large blocks up to the default allocation working set.
     static constexpr std::size_t pooled_limit = 4 * 1024 * 1024 - sizeof(void*);
-    static constexpr std::size_t bin_count = small_bins + 13;
+    // Two classes per doubling from 512 bytes up to 4 MiB. A power-of-two
+    // payload plus the Java object and allocation headers can use the
+    // intermediate class instead of consuming almost twice its size.
+    static constexpr std::size_t bin_count = small_bins + 2 * 13;
     Page* available_[bin_count]{};
     Page* pages_ = nullptr;
     std::atomic<Block*> remote_{nullptr};
@@ -78,7 +81,11 @@ class ManagedArena {
         if (bytes > small_limit) {
             bin = small_bins;
             stride = 1024;
-            while (stride < bytes + sizeof(Block)) { stride *= 2; ++bin; }
+            const auto required = bytes + sizeof(Block);
+            while (stride < required) { stride *= 2; bin += 2; }
+            const auto intermediate = stride / 2 + stride / 8;
+            if (required <= intermediate) stride = intermediate;
+            else ++bin;
         }
         Page* page = available_[bin];
         if (!page) page = acquire_page(bin, stride);
@@ -109,11 +116,11 @@ public:
     // Dense small slots own adopted objects directly. Sparse larger classes
     // retain pointer queues: scanning their widely spaced headers costs more
     // than queue insertion. Raw native allocations remain unowned.
-    static JNATIVE_FORCEINLINE std::size_t adopt(void* value, Heap* heap) noexcept {
+    static JNATIVE_FORCEINLINE std::size_t adopt(void* value, Heap* heap, bool standard_delete = false) noexcept {
         auto block = static_cast<Block*>(value) - 1;
         auto page = block->page();
         if (!page || page->bin >= small_bins || page->arena->owner_ != heap) return 0;
-        block->page_flags |= 1;
+        block->page_flags |= standard_delete ? 3 : 1;
         return page->stride;
     }
     // The ordinary small-object factory already knows the allocation's arena

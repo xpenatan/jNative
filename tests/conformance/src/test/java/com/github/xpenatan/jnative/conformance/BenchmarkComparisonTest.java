@@ -136,6 +136,9 @@ class BenchmarkComparisonTest {
                 assertTrue(bodies.get(name).contains("std::memcpy("), bodies.get(name));
             assertFalse(bodies.get("translate").contains("std::memcpy("), bodies.get("translate"));
             assertTrue(bodies.get("translate").contains("store_offset_floats("), bodies.get("translate"));
+            String stencil = bodies.get("stencil");
+            assertTrue(stencil.contains("ConfinedArrayView<std::int32_t>"), stencil);
+            assertTrue(stencil.contains("Int4::load("), stencil);
         }
         if (id.equals("access")) {
             var bodies = ProcessHarness.generatedMethodBodies(generated.request().generatedSourcesDirectory(), suite.fixture());

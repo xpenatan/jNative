@@ -22,6 +22,21 @@ class GuardedArrayLoopsTest {
     Path temporary;
 
     @Test
+    void integerWindowsPreserveOverflowTailsAliasingAndPartialWrites() throws Exception {
+        var bodies = ProcessHarness.compareLoopFixture(temporary, "VectorKernels");
+        String filter = bodies.get("filter");
+        assertTrue(filter.contains("Int4::load("), filter);
+        assertTrue(filter.contains(".object() != "), filter);
+        assertTrue(filter.contains("shift_right<3>()"), filter);
+        assertTrue(bodies.get("mix").contains("Int4::load("), bodies.get("mix"));
+        assertFalse(bodies.get("dependent").contains("Int4::"), bodies.get("dependent"));
+        assertFalse(bodies.get("strided").contains("Int4::"), bodies.get("strided"));
+        String increment = bodies.get("increment");
+        assertTrue(increment.contains(".get(") && increment.contains(".set_unchecked("), increment);
+        assertFalse(bodies.get("changed").contains(".set_unchecked("), bodies.get("changed"));
+    }
+
+    @Test
     void fourLaneExpressionsRetainScalarResultsAndExceptions() throws Exception {
         var bodies = ProcessHarness.compareLoopFixture(temporary, "VectorExpressions");
         String transform = bodies.get("transform");

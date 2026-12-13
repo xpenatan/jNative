@@ -60,7 +60,9 @@ class BoundedCallLoopPollingTest {
         assertTrue(rows.contains("rows_elements.get_unchecked("), rows);
         assertTrue(rows.contains("::jnative::array_get<"), rows);
         String mutate = methods.get("mutate");
-        assertFalse(mutate.contains("set_unchecked("), mutate);
+        int checked = mutate.indexOf("input_elements.get(index)");
+        assertTrue(checked >= 0 && mutate.indexOf("input_elements.set_unchecked(index,") > checked, mutate);
+        assertFalse(mutate.contains("get_unchecked("), mutate);
         var compiled = builder.compile(generated);
         assertEquals(expected, ProcessHarness.run(temporary, List.of(compiled.executable().toString()),
                 Duration.ofSeconds(120), Map.of("JNATIVE_GC_INTERVAL", "1")));

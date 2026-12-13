@@ -119,6 +119,13 @@ std::pair<std::size_t, std::size_t> ManagedArena::sweep(bool destroy_all) noexce
                 release_local(block);
             } else delete object;
         }
+        // No live slots, raw allocations or pending remote frees remain.
+        // The next allocation can start at the beginning of this page
+        // instead of walking the links of the previous generation.
+        if (!page->live) {
+            page->free = nullptr;
+            page->used = 0;
+        }
     }
     return {count, bytes};
 }

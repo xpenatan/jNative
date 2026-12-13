@@ -917,9 +917,13 @@ std::size_t ReferenceArray::allocation_size(std::size_t count, std::size_t name_
     if (count > (maximum - header_and_name) / sizeof(Field)) throw std::bad_array_new_length();
     return header_and_name + count * sizeof(Field);
 }
-void* ReferenceArray::operator new(std::size_t bytes, std::int32_t count, std::size_t name_size, ManagedArena* arena) {
+void* ReferenceArray::operator new(std::size_t bytes, std::int32_t count, std::size_t name_bytes, ManagedArena* arena) {
     if (bytes != sizeof(ReferenceArray) || count < 0) throw std::bad_array_new_length();
-    return managed_allocate_dynamic(allocation_size(static_cast<std::size_t>(count), name_size), arena);
+    const auto capacity = static_cast<std::size_t>(count);
+    if (name_bytes) return managed_allocate_dynamic(allocation_size(capacity, name_bytes - 1), arena);
+    if (capacity > (std::numeric_limits<std::size_t>::max() - payload_offset()) / sizeof(Field))
+        throw std::bad_array_new_length();
+    return managed_allocate_dynamic(payload_offset() + capacity * sizeof(Field), arena);
 }
 char* ReferenceArray::construct_descriptor(ReferenceArray* shell, std::int32_t count, const char* type, std::size_t size) {
     void* tail = reinterpret_cast<unsigned char*>(shell) + payload_offset() + static_cast<std::size_t>(count) * sizeof(Field);
@@ -941,17 +945,22 @@ ReferenceArray* ReferenceArray::create(std::int32_t count, const char* type) {
     return create(count, type, found == type_lookup().end() ? 0 : found->second->generated_id);
 }
 ReferenceArray* ReferenceArray::create(std::int32_t count, const char* type, std::uint32_t component_id) {
+    return create_impl(count, type, component_id, false);
+}
+ReferenceArray* ReferenceArray::create_impl(std::int32_t count, const char* type, std::uint32_t component_id, bool literal) {
     if (count < 0) raise("java/lang/NegativeArraySizeException");
-    const auto name_size = std::strlen(type);
+    const auto name_bytes = literal ? 0 : std::strlen(type) + 1;
     auto thread = managed_thread();
     auto& heap = *thread->heap;
     heap.before_allocation(thread);
-    std::unique_ptr<ReferenceArray> object(new (count, name_size, thread->arena) ReferenceArray(count, type, name_size, component_id));
-    heap.adopt(thread, object.get());
+    std::unique_ptr<ReferenceArray> object(new (count, name_bytes, thread->arena)
+            ReferenceArray(count, type, name_bytes, component_id));
+    heap.adopt(thread, object.get(), true);
     return object.release();
 }
-ReferenceArray::ReferenceArray(std::int32_t size, const char* type, std::size_t name_size, std::uint32_t component_id)
-    : Array(size, 'L'), descriptor(construct_descriptor(this, size, type, name_size)), elements(construct_payload(this, size)),
+ReferenceArray::ReferenceArray(std::int32_t size, const char* type, std::size_t name_bytes, std::uint32_t component_id)
+    : Array(size, 'L'), descriptor(name_bytes ? construct_descriptor(this, size, type, name_bytes - 1) : type),
+      elements(construct_payload(this, size)),
       component_class_id(component_id), accepts_any_reference(std::strcmp(descriptor, "[Ljava/lang/Object;") == 0) {}
 ReferenceArray::~ReferenceArray() {
     for (std::int32_t i = length; i > 0; --i) elements[i - 1].~Field();

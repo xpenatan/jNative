@@ -313,12 +313,15 @@ void byte_pressure(Heap& heap) {
 }
 
 void byte_detach(Heap& heap) {
+    constexpr std::size_t limit = 4 * 1024 * 1024;
+    std::size_t detached_bytes = 0;
     std::uint64_t retained = 0;
     std::thread worker([&] {
         ThreadContext context;
         heap.attach(&context);
         for (int i = 0; i < 7; ++i) {
             LocalRoot<ReferenceArray> array(ReferenceArray::create(32768, "[Ljava/lang/Object;", 0));
+            detached_bytes += managed_allocation_size(array.get());
             if (i == 0) retained = heap.retain(array.get());
         }
         heap.detach(&context);
@@ -326,8 +329,19 @@ void byte_detach(Heap& heap) {
     { NativeRegion waiting; worker.join(); }
     require(heap.statistics().first == 7 && heap.statistics().second == 0,
             "Detached thread lost its large allocations");
-    for (int i = 0; i < 3; ++i) PrimitiveArray<std::int64_t>::create(32768, "[J");
-    const bool correct = heap.statistics().second > 0
+    // Measure actual size classes. Neither thread should trigger the first
+    // collection on its own, and the threshold is checked before allocation.
+    std::size_t total = detached_bytes;
+    while (total < limit) {
+        auto array = PrimitiveArray<std::int64_t>::create(32768, "[J");
+        const auto bytes = managed_allocation_size(array);
+        require(bytes >= 32768 * sizeof(std::int64_t), "Array size excludes its payload");
+        total += bytes;
+    }
+    require(total - detached_bytes < limit && heap.statistics().second == 0,
+            "Byte collection did not wait for combined pressure");
+    allocate<Cell>();
+    const bool correct = heap.statistics().second == 1
             && static_cast<ReferenceArray*>(heap.resolve(retained))->length == 32768;
     heap.release(retained);
     require(correct,
@@ -375,6 +389,17 @@ void cache_budget(Heap& heap) {
 }
 void arena_ownership(Heap& heap) {
     heap.collection_threshold(100000);
+    // This isolated heap fits this batch in one page. A complete sweep
+    // should restart contiguous allocation without stale ownership bits.
+    std::uintptr_t slots[32];
+    for (auto& slot : slots) slot = reinterpret_cast<std::uintptr_t>(allocate<Cell>());
+    heap.collect();
+    for (auto slot : slots) {
+        auto cell = allocate<Cell>();
+        require(reinterpret_cast<std::uintptr_t>(cell) == slot && cell->value == 41,
+                "Empty page failed to restart at its first slot");
+    }
+    heap.collect();
     // Allocation alone does not transfer native ownership to the collector.
     auto raw = new Cell();
     allocate<Cell>();

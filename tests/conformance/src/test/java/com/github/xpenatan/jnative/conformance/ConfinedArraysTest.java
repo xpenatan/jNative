@@ -76,7 +76,40 @@ class ConfinedArraysTest {
                             static int allocationsPhi(boolean choose) {
                                 int[] a = new int[] {37}, b = new int[] {41};
                                 int[] value = choose ? a : b;
-                                return value[0];
+                                int before = a[0];
+                                value[0] += 3;
+                                return a[0] - before + value[0];
+                            }
+                            static int swap(int count) {
+                                int[] a = {1, 2}, b = {3, 4};
+                                for (int step = 0; step < count; step++) {
+                                    for (int i = 0; i < a.length; i++) b[i] = a[i] + step;
+                                    int[] temporary = a;
+                                    a = b;
+                                    b = temporary;
+                                    System.gc();
+                                }
+                                return a[1] * 5 + b[0];
+                            }
+                            static int escapesAfterSwap(int count) throws Exception {
+                                int[] a = {1}, b = {2};
+                                for (int i = 0; i < count; i++) {
+                                    int[] temporary = a;
+                                    a = b;
+                                    b = temporary;
+                                }
+                                published = a;
+                                Thread writer = new Thread(() -> published[0]++);
+                                writer.start();
+                                writer.join();
+                                return a[0] + b[0];
+                            }
+                            static int chain(boolean choose) {
+                                int[] a = {1}, b = {2}, c = {3};
+                                int[] first = choose ? a : b;
+                                int[] second = choose ? c : first;
+                                published = b;
+                                return second[0];
                             }
                             static int nullable(boolean choose) {
                                 int[] a = new int[] {43};
@@ -116,6 +149,9 @@ class ConfinedArraysTest {
                                     System.out.println(phi(choose, new int[] {61}));
                                     System.out.println(reversePhi(choose, new int[] {67}));
                                     System.out.println(allocationsPhi(choose));
+                                    System.out.println(swap(choose ? 5 : 6));
+                                    System.out.println(escapesAfterSwap(choose ? 1 : 2));
+                                    System.out.println(chain(choose));
                                     try { System.out.println(nullable(choose)); }
                                     catch (NullPointerException e) { System.out.println("null"); }
                                 }
@@ -153,8 +189,12 @@ class ConfinedArraysTest {
         assertTrue(local.contains("ConfinedArrayView<std::int32_t>"), local);
         assertTrue(method(code, "std::int32_t PrivateArrays::called(")
                 .contains("new_confined_array<std::int32_t>"), code);
+        for(String name : List.of("allocationsPhi", "swap")) {
+            String body = method(code, "std::int32_t PrivateArrays::" + name + "(");
+            assertTrue(body.contains("new_confined_array<std::int32_t>"), body);
+        }
         for(String name :
-                List.of("phi", "reversePhi", "allocationsPhi", "nullable", "captured"))
+                List.of("phi", "reversePhi", "escapesAfterSwap", "chain", "nullable", "captured"))
             assertFalse(
                     method(code, "std::int32_t PrivateArrays::" + name + "(")
                             .contains("new_confined_array"),

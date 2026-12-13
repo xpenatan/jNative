@@ -272,8 +272,10 @@ public:
                 || reported_bytes >= byte_threshold || pending_bytes >= byte_threshold - reported_bytes)
             collect();
     }
-    JNATIVE_FORCEINLINE void adopt(ThreadContext* thread, Object* object) {
-        auto bytes = ManagedArena::adopt(object, this);
+    // The final array classes use managed_deallocate, so their small
+    // slots can be returned directly during a stopped-world sweep.
+    JNATIVE_FORCEINLINE void adopt(ThreadContext* thread, Object* object, bool standard_delete = false) {
+        auto bytes = ManagedArena::adopt(object, this, standard_delete);
         if (!bytes) {
             thread->allocation_queue.push_back(object);
             bytes = managed_allocation_size(object);
@@ -1172,7 +1174,7 @@ template<class T> struct PrimitiveArray final : Array {
         auto& heap = *thread->heap;
         heap.before_allocation(thread);
         std::unique_ptr<PrimitiveArray> object(new (count, thread->arena) PrimitiveArray(count));
-        heap.adopt(thread, object.get());
+        heap.adopt(thread, object.get(), true);
         return object.release();
     }
     static void operator delete(void* block) noexcept { managed_deallocate(block); }
@@ -1231,7 +1233,7 @@ template<class T> struct ConfinedPrimitiveArray final : Array {
         auto& heap = *thread->heap;
         heap.before_allocation(thread);
         std::unique_ptr<ConfinedPrimitiveArray> object(new (count, thread->arena) ConfinedPrimitiveArray(count));
-        heap.adopt(thread, object.get());
+        heap.adopt(thread, object.get(), true);
         return object.release();
     }
     static void operator delete(void* block) noexcept { managed_deallocate(block); }
@@ -1318,6 +1320,55 @@ public:
         elements_[index] = value;
     }
 };
+// Java int arithmetic wraps modulo 2^32. Copying the bits also permits
+// unaligned windows, e.g. a[i-1] and a[i+1] in adjacent rows.
+struct Int4 {
+#if defined(__x86_64__) || defined(_M_X64)
+    __m128i lanes;
+    static Int4 broadcast(std::int32_t x) { return {_mm_set1_epi32(x)}; }
+    Int4 operator+(Int4 b) const { return {_mm_add_epi32(lanes, b.lanes)}; }
+    Int4 operator-(Int4 b) const { return {_mm_sub_epi32(lanes, b.lanes)}; }
+    template<int N> Int4 shift_left() const { return {_mm_slli_epi32(lanes, N)}; }
+    template<int N> Int4 shift_right() const { return {_mm_srli_epi32(lanes, N)}; }
+#elif defined(__ARM_NEON)
+    uint32x4_t lanes;
+    static Int4 broadcast(std::int32_t x) { return {vdupq_n_u32(static_cast<std::uint32_t>(x))}; }
+    Int4 operator+(Int4 b) const { return {vaddq_u32(lanes, b.lanes)}; }
+    Int4 operator-(Int4 b) const { return {vsubq_u32(lanes, b.lanes)}; }
+    template<int N> Int4 shift_left() const { return {vshlq_n_u32(lanes, N)}; }
+    template<int N> Int4 shift_right() const { return {vshrq_n_u32(lanes, N)}; }
+#else
+    std::uint32_t lanes[4];
+    static Int4 broadcast(std::int32_t x) {
+        auto bits = static_cast<std::uint32_t>(x);
+        return {{bits, bits, bits, bits}};
+    }
+    Int4 operator+(Int4 b) const {
+        for (int i = 0; i < 4; ++i) b.lanes[i] = lanes[i] + b.lanes[i];
+        return b;
+    }
+    Int4 operator-(Int4 b) const {
+        for (int i = 0; i < 4; ++i) b.lanes[i] = lanes[i] - b.lanes[i];
+        return b;
+    }
+    template<int N> Int4 shift_left() const {
+        Int4 result;
+        for (int i = 0; i < 4; ++i) result.lanes[i] = lanes[i] << N;
+        return result;
+    }
+    template<int N> Int4 shift_right() const {
+        Int4 result;
+        for (int i = 0; i < 4; ++i) result.lanes[i] = lanes[i] >> N;
+        return result;
+    }
+#endif
+    static Int4 load(const std::int32_t* p) {
+        Int4 result;
+        std::memcpy(&result.lanes, p, sizeof(result.lanes));
+        return result;
+    }
+    void store(std::int32_t* p) const { std::memcpy(p, &lanes, sizeof(lanes)); }
+};
 // Four independent Java float expressions. Keep operations separate under
 // the same strict FP options as the scalar path, including on ARM.
 struct Float4 {
@@ -1376,7 +1427,8 @@ template<class T> void confined_array_set(Object* object, std::int32_t index, T 
 }
 struct ReferenceArray final : Array {
     using Field = OrdinaryField<Object*>;
-    // The shell, atomic references and owned descriptor share one allocation.
+    // Dynamic descriptors share the allocation with the shell and elements.
+    // Generated descriptors are literals with static storage duration.
     const char* const descriptor;
     ArrayElements<Object*> elements;
     const std::uint32_t component_class_id;
@@ -1394,13 +1446,20 @@ struct ReferenceArray final : Array {
     // Generated allocations already know the component ID. Runtime-owned and
     // array components use zero and retain the name-based covariance fallback.
     static ReferenceArray* create(std::int32_t count, const char* type, std::uint32_t component_id);
+    // Only for generated string literals. Native callers with dynamic names
+    // must use create(), which always copies the descriptor.
+    template<std::size_t N>
+    static ReferenceArray* create_literal(std::int32_t count, const char (&type)[N], std::uint32_t component_id) {
+        return create_impl(count, type, component_id, true);
+    }
     static void operator delete(void* block) noexcept { managed_deallocate(block); }
     const char* type_name() const override { return descriptor; }
     void trace(Tracer& tracer) override;
     ~ReferenceArray() override;
 private:
-    ReferenceArray(std::int32_t count, const char* type, std::size_t name_size, std::uint32_t component_id);
-    static void* operator new(std::size_t bytes, std::int32_t count, std::size_t name_size, ManagedArena* arena);
+    static ReferenceArray* create_impl(std::int32_t count, const char* type, std::uint32_t component_id, bool literal);
+    ReferenceArray(std::int32_t count, const char* type, std::size_t name_bytes, std::uint32_t component_id);
+    static void* operator new(std::size_t bytes, std::int32_t count, std::size_t name_bytes, ManagedArena* arena);
     static void operator delete(void* block, std::int32_t, std::size_t, ManagedArena*) noexcept { managed_deallocate(block); }
     static char* construct_descriptor(ReferenceArray* shell, std::int32_t count, const char* type, std::size_t size);
     static Field* construct_payload(ReferenceArray* shell, std::int32_t count);
@@ -1797,15 +1856,18 @@ inline void reference_set_exact(Object* object, std::int32_t index, Object* valu
     array->bounds(index);
     array->elements[index].set(value);
 }
-inline void reference_set(Object* object, std::int32_t index, Object* value) {
-    auto array = reference_array(object);
-    array->bounds(index);
+inline void reference_set_in_bounds(ReferenceArray* array, std::int32_t index, Object* value) {
     // Keep null/Object[] stores visible to the native optimizer. The helper
     // preserves covariance for typed arrays, including nested array classes.
     if (value && !array->accepts_any_reference
             && (!array->component_class_id || value->type_id() != array->component_class_id))
         check_reference_store(array, value);
     array->elements[index].set(value);
+}
+inline void reference_set(Object* object, std::int32_t index, Object* value) {
+    auto array = reference_array(object);
+    array->bounds(index);
+    reference_set_in_bounds(array, index, value);
 }
 std::int32_t byte_get(Object* array, std::int32_t index);
 void byte_set(Object* array, std::int32_t index, std::int32_t value);

@@ -1811,7 +1811,7 @@ public final class CppEmitter implements Opcodes {
     String referenceArrayAllocation(String component, String length) {
         String descriptor = component.startsWith("[") ? "[" + component : "[L" + component + ";";
         String componentId = classIds.containsKey(component) ? className(component) + "::class_id" : "0";
-        return "::jnative::ReferenceArray::create(" + length + ", " + quote(descriptor) + ", " + componentId + ")";
+        return "::jnative::ReferenceArray::create_literal(" + length + ", " + quote(descriptor) + ", " + componentId + ")";
     }
 
     String typeCheckArgument(String owner) {

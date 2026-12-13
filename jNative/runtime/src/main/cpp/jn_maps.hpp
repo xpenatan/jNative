@@ -145,27 +145,40 @@ void hashmap_grow(Object* receiver, State fields, MakeBuckets make_buckets) {
     fields.threshold.set(map.get(), static_cast<float>(grown_array->length) * fields.load.get(map.get()));
 }
 
-template<class State, class MakeNode, class MakeBuckets>
-Object* hashmap_insert(Object* receiver, Object* key, Object* value, std::int32_t code,
-                      State fields, MakeNode make_node, MakeBuckets make_buckets) {
-    RootFrame<2> roots;
-    FrameRoot<> map(roots.slot(0), receiver);
-    FrameRoot<> buckets(roots.slot(1), fields.buckets.get(receiver));
-    auto* table = reference_array(buckets.get());
+struct HashMapBucket {
+    ReferenceArray* table;
+    std::int32_t slot;
+    Object* first;
+};
+
+inline HashMapBucket hashmap_bucket(Object* buckets, std::int32_t code) {
+    auto* table = reference_array(buckets);
     const auto slot = code & (table->length - 1);
     table->bounds(slot);
+    return {table, slot, table->elements[slot].get()};
+}
+
+template<class State, class MakeNode, class MakeBuckets>
+Object* hashmap_insert(Object* receiver, Object* key, Object* value, std::int32_t code,
+                      HashMapBucket bucket, State fields, MakeNode make_node, MakeBuckets make_buckets) {
+    RootFrame<2> roots;
+    FrameRoot<> map(roots.slot(0), receiver);
+    roots.slot(1) = bucket.table;
     // The callback protects its arguments through allocation. Only the map and
     // table survive that call; the returned node is published before any poll.
-    Object* node = make_node(code, key, value, table->elements[slot].get());
-    reference_set(buckets.get(), slot, node);
+    Object* node = make_node(code, key, value, bucket.first);
+    // The rooted table cannot move or change length during allocation.
+    // Keep the component check and the ordered reference store.
+    reference_set_in_bounds(bucket.table, bucket.slot, node);
     Object* previous = fields.tail.get(map.get());
     fields.before.set(node, previous);
     if (!previous) fields.head.set(map.get(), node);
     else fields.after.set(previous, node);
     fields.tail.set(map.get(), node);
-    fields.count.set(map.get(), add(fields.count.get(map.get()), 1));
+    const auto count = add(fields.count.get(map.get()), 1);
+    fields.count.set(map.get(), count);
     fields.changes.set(map.get(), add(fields.changes.get(map.get()), 1));
-    if (static_cast<float>(fields.count.get(map.get())) > fields.threshold.get(map.get()))
+    if (static_cast<float>(count) > fields.threshold.get(map.get()))
         hashmap_grow(map.get(), fields, make_buckets);
     return nullptr;
 }
@@ -187,7 +200,8 @@ JNATIVE_NOINLINE Object* hashmap_put_slow(Object* receiver, Object* key, Object*
         fields.value.set(node.get(), replacement.get());
         return old;
     }
-    return hashmap_insert(map.get(), wanted.get(), replacement.get(), code, fields, make_node, make_buckets);
+    auto bucket = hashmap_bucket(fields.buckets.get(map.get()), code);
+    return hashmap_insert(map.get(), wanted.get(), replacement.get(), code, bucket, fields, make_node, make_buckets);
 }
 
 template<class Hash, class Equals, class MakeNode, class MakeBuckets, class HashCode,
@@ -200,8 +214,8 @@ Object* hashmap_put(Object* receiver, Object* key, Object* value, Hash hash, Equ
     if (!fields.buckets.exact_owner(receiver) || (key && !hash_code.try_invoke(&code, key)))
         return hashmap_put_slow(receiver, key, value, 0, false, fields, hash, equals, make_node, make_buckets);
     code ^= unsigned_shift(code, 16);
-    auto* table = reference_array(fields.buckets.get(receiver));
-    Object* node = hashmap_first_node(table, code);
+    auto bucket = hashmap_bucket(fields.buckets.get(receiver), code);
+    Object* node = bucket.first;
     // Check chains before invoking equality, so the slow traversal never repeats
     // an observable callback. It owns roots and polling for unbounded work.
     if (node && fields.next.get(node))
@@ -216,8 +230,11 @@ Object* hashmap_put(Object* receiver, Object* key, Object* value, Hash hash, Equ
             fields.value.set(node, value);
             return old;
         }
+        // An equality callback may mutate or resize the map. Only reuse
+        // the first probe when no user code intervenes before insertion.
+        bucket = hashmap_bucket(fields.buckets.get(receiver), code);
     }
-    return hashmap_insert(receiver, key, value, code, fields, make_node, make_buckets);
+    return hashmap_insert(receiver, key, value, code, bucket, fields, make_node, make_buckets);
 }
 
 template<class Hash, class Equals, class... Fields>
