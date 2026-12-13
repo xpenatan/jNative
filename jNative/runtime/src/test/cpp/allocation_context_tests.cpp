@@ -421,6 +421,27 @@ void arena_ownership(Heap& heap) {
     require(replacement->value == 41 && heap.statistics().first == 0,
             "A reused native block retained a stale GC ownership tag");
     delete replacement;
+    // Pooled arrays can share partially occupied pages with raw storage.
+    // Reusing a dead slot must reconstruct its payload at Java zero.
+    {
+        using IntArray = PrimitiveArray<std::int32_t>;
+        auto raw_storage = managed_allocate(IntArray::allocation_size(256));
+        LocalRoot<IntArray> kept(IntArray::create(256, "[I"));
+        kept->elements[255].set(91);
+        for (int i = 0; i < 34; ++i) {
+            auto dead = IntArray::create(256, "[I");
+            dead->elements[255].set(47);
+            ReferenceArray::create(4096, "[Ljava/lang/Object;", 0);
+        }
+        require(current_thread()->allocation_queue.empty(), "Pooled arrays needed a pointer queue");
+        heap.collect();
+        require(heap.statistics().first == 1 && kept->elements[255].get() == 91,
+                "Partial array page lost a live slot");
+        for (int i = 0; i < 34; ++i)
+            require(IntArray::create(256, "[I")->elements[255].get() == 0, "Array slot was not cleared");
+        managed_deallocate(raw_storage);
+    }
+    heap.collect();
     {
         LocalRoot<Cell> child(allocate<Cell>());
         LocalRoot<FailingTrace> parent(allocate<FailingTrace>(child.get()));

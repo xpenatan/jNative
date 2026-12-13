@@ -39,6 +39,11 @@ class GuardedConstantCopyTest {
                         void conflicting(float[] source, int count) {
                             System.arraycopy(source, 0, target, 0, Math.min(target.length, count));
                         }
+
+                        void rows(float[][] source, int count) {
+                            for (int i = 0; i < source.length; ++i)
+                                System.arraycopy(source[i], 0, target, i * 7, count);
+                        }
                     }
 
                     static void run(int remaining, int count, int from, int to, int sourceMode) {
@@ -83,6 +88,18 @@ class GuardedConstantCopyTest {
                         Batch batch = new Batch();
                         batch.conflicting(batch.target, 12);
                         batch.conflicting(batch.target, 20);
+                        float[][] rows = {new float[7], new float[7]};
+                        rows[1][6] = 123.0f;
+                        batch.rows(rows, 7);
+                        System.out.println(batch.target[13]);
+                        for (int width : new int[] {0, 3, -1, 8, 70}) {
+                            try {
+                                batch.rows(rows, width);
+                                System.out.println(width);
+                            } catch (ArrayIndexOutOfBoundsException expected) {
+                                System.out.println("bounds");
+                            }
+                        }
                     }
                 }
                 """);
@@ -102,6 +119,9 @@ class GuardedConstantCopyTest {
         assertTrue(body.contains("bounded_primitive_array_copy<float>(") && body.contains("platform_System_arraycopy_"), body);
         String conflicting = methods.get("conflicting");
         assertFalse(conflicting.contains("bounded_primitive_array_copy<float, "), conflicting);
+        String rows = methods.get("rows");
+        assertTrue(rows.contains(" == 7)") && rows.contains("bounded_primitive_array_copy<float, 7, 0>"), rows);
+        assertTrue(rows.contains("bounded_primitive_array_copy<float>(") && rows.contains("platform_System_arraycopy_"), rows);
 
         var result = builder.compile(generation);
         assertEquals(expected, ProcessHarness.run(temporary,

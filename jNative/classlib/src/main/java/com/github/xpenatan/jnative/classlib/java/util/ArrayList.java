@@ -45,7 +45,10 @@ public class ArrayList<E> extends AbstractList<E>
         // An append to a full Integer.MAX_VALUE-sized list wraps count + 1.
         if(capacity < 0) throw new OutOfMemoryError();
         int length = values.length;
-        int size = length + (length >> 1) + 1;
+        // Keep small lists compact. Once the backing array fills, doubling
+        // amortizes the zero initialization and copying of reference slots.
+        // Near the array limit fall back to the requested minimum on overflow.
+        int size = length < 16 ? length + (length >> 1) + 1 : length + length;
         if(defaultCapacity && size < 10) size = 10;
         if(size < capacity) size = capacity;
         Object[] grown = new Object[size];

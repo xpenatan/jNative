@@ -39,6 +39,13 @@ class GuardedArrayLoopsTest {
     @Test
     void fourLaneExpressionsRetainScalarResultsAndExceptions() throws Exception {
         var bodies = ProcessHarness.compareLoopFixture(temporary, "VectorExpressions");
+        assertFalse(bodies.get("unbox").contains("valueOf"), bodies.get("unbox"));
+        assertFalse(bodies.get("unboxDouble").contains("valueOf"), bodies.get("unboxDouble"));
+        assertTrue(bodies.get("observable").contains("::of("), bodies.get("observable"));
+        String integrate = bodies.get("integrate");
+        assertTrue(integrate.contains("Float4::load("), integrate);
+        assertTrue(integrate.contains("loop_safepoints.poll()"), integrate);
+        assertFalse(bodies.get("dependent").contains("Float4::"));
         String transform = bodies.get("transform");
         assertTrue(transform.contains("Float4::load("), transform);
         assertTrue(transform.contains("Float4::broadcast("), transform);

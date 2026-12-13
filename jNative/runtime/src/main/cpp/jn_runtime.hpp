@@ -169,8 +169,8 @@ struct ThreadContext {
     std::unordered_map<std::uint64_t, Object*> thread_locals;
     std::vector<BorrowedSlot*> free_borrowed;
     std::vector<BorrowedBlock*> borrowed_blocks;
-    // Larger/nonlocal allocations need a pointer queue. Small pooled allocations
-    // are tracked in their arena slots. Published counters cover both representations.
+    // Pooled arrays and small objects are tracked in their arena slots.
+    // Other allocations need a pointer queue. Counters cover both representations.
     std::vector<Object*> allocation_queue;
     std::atomic<std::size_t> queued_allocations{0};
     std::atomic<std::size_t> queued_bytes{0};
@@ -272,7 +272,7 @@ public:
                 || reported_bytes >= byte_threshold || pending_bytes >= byte_threshold - reported_bytes)
             collect();
     }
-    // The final array classes use managed_deallocate, so their small
+    // The final array classes use managed_deallocate, so their pooled
     // slots can be returned directly during a stopped-world sweep.
     JNATIVE_FORCEINLINE void adopt(ThreadContext* thread, Object* object, bool standard_delete = false) {
         auto bytes = ManagedArena::adopt(object, this, standard_delete);
@@ -911,6 +911,12 @@ template<> inline std::int64_t float_to_integer<std::int64_t, double>(double val
     const std::int64_t result = _mm_cvttsd_si64(_mm_set_sd(value));
     return result != std::numeric_limits<std::int64_t>::min()
         ? result : float_to_integer_sentinel<std::int64_t>(value);
+}
+#elif !defined(JNATIVE_PORTABLE_FLOAT_TO_INTEGER) && defined(__aarch64__) && defined(__ARM_NEON)
+// AArch64 FCVTZS already truncates, saturates and returns zero for NaN.
+// Use the intrinsic so out-of-range inputs never reach a C++ integer cast.
+template<> inline std::int32_t float_to_integer<std::int32_t, float>(float value) {
+    return vcvts_s32_f32(value);
 }
 #endif
 
@@ -1895,7 +1901,13 @@ String* string_trim(Object* value);
 void string_from_chars(Object* string, Object* characters);
 void string_from_chars(Object* string, Object* characters, std::int32_t offset, std::int32_t count);
 void initialize_runtime();
-std::int32_t identity_hash(Object* object);
+inline std::int32_t identity_hash(Object* object) {
+    if (!object) return 0;
+    // Fibonacci hashing of a stable, nonmoving address. Take the high half
+    // so the allocator's alignment never supplies fixed low bucket bits.
+    const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(object));
+    return signed32(static_cast<std::uint32_t>((address * UINT64_C(0x9e3779b97f4a7c15)) >> 32));
+}
 bool try_object_hash(std::int32_t* result, Object* object) noexcept;
 Object* object_string(Object* object);
 bool object_equals(Object* object, Object* other);

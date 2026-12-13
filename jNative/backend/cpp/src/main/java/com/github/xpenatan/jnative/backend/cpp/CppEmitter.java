@@ -3181,7 +3181,15 @@ public final class CppEmitter implements Opcodes {
                 }
             }
             if(boundedCopy) return direct;
-            return "((" + count + " >= 0 && " + count + " <= 64) ? " + direct + " : " + adapter + ")";
+            String dynamic = "((" + count + " >= 0 && " + count + " <= 64) ? " + direct + " : " + adapter + ")";
+            // Methods with eager root frames use this expression directly.
+            // Give them the same checked literal shortcut as lazy-root copies.
+            if(primitiveCopyCounts.preferred(call).count() > 0) {
+                GuardedPrimitiveCopy copy = guardedPrimitiveCopy(call, parameters, argumentTypes);
+                if(copy != null) return "((" + count + " == " + copy.preferredCount() + ") ? "
+                        + copy.fixed() + " : " + dynamic + ")";
+            }
+            return dynamic;
         }
         return adapter;
     }

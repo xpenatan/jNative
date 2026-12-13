@@ -54,10 +54,24 @@ class ArrayListAppendTest {
                         System.gc();
                         System.out.println(view.get(0));
                     }
+                    static void growth() {
+                        var list = new ArrayList<Object>(17);
+                        Object marker = new Object();
+                        for (int i = 0; i < 4100; ++i) list.add(i % 5 == 0 ? null : marker);
+                        list.ensureCapacity(9000);
+                        list.add(4096, marker);
+                        list.remove(4096);
+                        System.gc();
+                        for (int i = 0; i < list.size(); ++i) {
+                            if (list.get(i) != (i % 5 == 0 ? null : marker)) throw new AssertionError();
+                        }
+                        System.out.println(list.size());
+                    }
                     public static void main(String[] args) {
                         check(new ArrayList<>());
                         check(new ArrayList<>(0));
                         check(new ArrayList<>(1));
+                        growth();
                         Indexed list = new Indexed();
                         check(list);
                         System.out.println(list.indexed);

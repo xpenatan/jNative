@@ -1369,6 +1369,22 @@ void array_view_lengths() {
         require(failed, "Null view length did not fail at access");
     }
 }
+void float_narrowing() {
+    using jnative::float_to_integer;
+    using Limits = std::numeric_limits<float>;
+    require(float_to_integer<std::int32_t>(Limits::quiet_NaN()) == 0
+            && float_to_integer<std::int32_t>(-0.0f) == 0
+            && float_to_integer<std::int32_t>(1.99f) == 1
+            && float_to_integer<std::int32_t>(-1.99f) == -1,
+            "Java float narrowing changed truncation or NaN handling");
+    require(float_to_integer<std::int32_t>(Limits::infinity()) == INT32_MAX
+            && float_to_integer<std::int32_t>(-Limits::infinity()) == INT32_MIN
+            && float_to_integer<std::int32_t>(2147483648.0f) == INT32_MAX
+            && float_to_integer<std::int32_t>(2147483520.0f) == 2147483520
+            && float_to_integer<std::int32_t>(-2147483648.0f) == INT32_MIN
+            && float_to_integer<std::int32_t>(-2147483904.0f) == INT32_MIN,
+            "Java float narrowing failed to saturate");
+}
 void bounded_hash_attempts() {
     using namespace jnative;
     LocalRoot<> object(allocate<Object>());
@@ -1380,6 +1396,9 @@ void bounded_hash_attempts() {
     require(!try_object_hash(&result, text.get()) && result == 123 && text->cached_hash.get() == 0,
             "Uncached hash attempt performed work");
     require(try_object_hash(&result, object.get()) && result == identity_hash(object.get()), "Identity hash attempt differed");
+    require(identity_hash(nullptr) == 0, "Null identity hash differed");
+    Heap::instance().collect();
+    require(identity_hash(object.get()) == result, "Identity hash changed after collection");
     const auto expected = string_hash(text.get());
     require(try_object_hash(&result, text.get()) && result == expected, "Cached hash attempt differed");
     require(!try_object_hash(&result, zero.get()) && result == expected, "Zero hash attempt scanned uncached input");
@@ -1581,6 +1600,7 @@ int main() {
         array_kernel_contracts();
         text_codec_kernel_contracts();
         long_string_contracts();
+        float_narrowing();
         bounded_hash_attempts();
         array_view_lengths();
         primitive_sort_contracts<std::int32_t>("[I");

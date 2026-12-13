@@ -106,15 +106,19 @@ final class PrimitiveCopyCounts implements Opcodes {
             if(!(instruction instanceof MethodInsnNode copy) || !dynamicCopy.test(copy)) continue;
             Frame<SourceValue> frame = frames[instructions.indexOf(copy)];
             if(frame == null) continue;
-            var producers = frame.getStack(frame.getStackSize() - 1).insns;
-            if(producers.size() != 1 || !(producers.iterator().next() instanceof MethodInsnNode min)
-                    || min.getOpcode() != INVOKESTATIC || !min.owner.equals("java/lang/Math")
-                    || !min.name.equals("min") || !min.desc.equals("(II)I"))
-                continue;
-            Frame<SourceValue> operands = frames[instructions.indexOf(min)];
-            int size = operands.getStackSize();
-            if(!countParameter.equals(operands.getStack(size - 1))
-                    && !countParameter.equals(operands.getStack(size - 2))) continue;
+            SourceValue length = frame.getStack(frame.getStackSize() - 1);
+            // A caller's literal is a hint only. Both direct forwarding
+            // and a capped count still require the runtime equality guard.
+            if(!countParameter.equals(length)) {
+                var producers = length.insns;
+                if(producers.size() != 1 || !(producers.iterator().next() instanceof MethodInsnNode min)
+                        || min.getOpcode() != INVOKESTATIC || !min.owner.equals("java/lang/Math")
+                        || !min.name.equals("min") || !min.desc.equals("(II)I")) continue;
+                Frame<SourceValue> operands = frames[instructions.indexOf(min)];
+                int size = operands.getStackSize();
+                if(!countParameter.equals(operands.getStack(size - 1))
+                        && !countParameter.equals(operands.getStack(size - 2))) continue;
+            }
             SourceValue offset = frame.getStack(frame.getStackSize() - 4);
             int from = offset.equals(offsetParameter) ? hint.sourceOffset()
                     : offset.insns.size() == 1 ? CppEmitter.intLiteral(offset.insns.iterator().next()) : -1;

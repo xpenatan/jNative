@@ -1,5 +1,59 @@
 /** Strict floating-point evaluation, aliasing and Java exception order. */
 public class VectorExpressions {
+    static float unbox(float value) {
+        return Float.valueOf(value).floatValue();
+    }
+
+    static double unboxDouble(double value) {
+        return Double.valueOf(value).doubleValue();
+    }
+
+    static final class Counter {
+        final int number;
+        Counter(int number) { this.number = number; ++calls; }
+        static Counter of(int number) { return new Counter(number); }
+        int read() { return number; }
+    }
+
+    static int observable(int value) {
+        return Counter.of(value).read();
+    }
+
+    static void integrate(float[] x, float[] y, float[] scale, int start, int end) {
+        for (int i = start; i < end; ++i) {
+            x[i] += scale[i];
+            y[i] += x[i] * scale[i];
+        }
+    }
+
+    static void dependent(float[] x, int end) {
+        for (int i = 1; i < end; ++i) x[i] += x[i - 1];
+    }
+
+    private final float[] positions = new float[131];
+    private final float[] factors = new float[130];
+
+    void exerciseUpdates(int end) {
+        float[] x = positions, scale = factors;
+        for (int i = 0; i < scale.length; ++i) {
+            x[i] = (i - 1) * 1.0000001f;
+            scale[i] = (i - 4) * 0.99999994f;
+        }
+        x[4] = Float.NEGATIVE_INFINITY;
+        x[5] = -0.0f;
+        try {
+            integrate(x, x, scale, 1, end);
+            integrate(x, scale, x, 2, end);
+            dependent(x, end);
+        } catch (ArrayIndexOutOfBoundsException expected) {
+            System.out.println("partial");
+        }
+        int hash = 0;
+        for (float value : x) hash = hash * 31 + Float.floatToIntBits(value);
+        for (float value : scale) hash = hash * 31 + Float.floatToIntBits(value);
+        System.out.println(hash);
+    }
+
     static int transform(float[] x, float[] weights, float[] out, int offset, int first) {
         int lane = first, index = -1;
         for (; lane < 4; ++lane) {
@@ -82,6 +136,13 @@ public class VectorExpressions {
     }
 
     public static void main(String[] args) {
+        for (float value : new float[] {-0.0f, Float.MIN_VALUE, 1.25f, Float.NaN, Float.NEGATIVE_INFINITY}) {
+            System.out.println(Float.floatToIntBits(unbox(value)));
+            System.out.println(Double.doubleToLongBits(unboxDouble(value)));
+        }
+        System.out.println(observable(20) + calls);
+        for (int end : new int[] {0, 1, 2, 5, 6, 64, 65, 66, 130, 131})
+            new VectorExpressions(6).exerciseUpdates(end);
         for (int divisor : new int[] { 1, 2, 8, 64, 7, -1, -8, Integer.MIN_VALUE }) {
             for (int value : new int[] { -3, 0, 8, 63, Integer.MAX_VALUE, Integer.MIN_VALUE })
                 System.out.println(remainderTests(value, divisor));

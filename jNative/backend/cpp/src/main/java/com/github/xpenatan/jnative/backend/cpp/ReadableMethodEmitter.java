@@ -1269,6 +1269,13 @@ final class ReadableMethodEmitter {
             int opcode = instruction.getOpcode();
             ScalarArray scalar = scalarArrays.get(instruction);
             if(instruction instanceof MethodInsnNode call) {
+                // The argument is already on the operand stack. An immediate
+                // unbox of a fresh, pure wrapper leaves that same value there.
+                if(i + 1 < current.end && instructions.get(i + 1) instanceof MethodInsnNode read
+                        && ScalarBox.forwards(program, backend, call, read)) {
+                    ++i;
+                    continue;
+                }
                 HeapEffects.Summary memory = backend.heapEffects(method.id(), call, knownInitializers);
                 if(memory.barrier()) {
                     fieldReads.clear();
@@ -4391,8 +4398,10 @@ final class ReadableMethodEmitter {
                         + end + " - " + guard.counter.read() + ", " + sum.read() + ");");
                 out.line(indent + 1, guard.counter.name + " = " + end + ";");
             } else {
-                if(headerUpdate && cursor == null)
+                if(headerUpdate && cursor == null) {
+                    out.writePointwiseFloats(loop, counted, guard, end, indent + 1);
                     out.writeIntegerVectors(loop, counted, guard, end, indent + 1);
+                }
                 out.beginLoopBody(indent + 1, guard.counter.read() + " < " + end, counted, headerUpdate, cursor);
                 out.reset();
                 out.writeLoopBody(body, indent + 2, counted, headerUpdate, cursor);
@@ -5037,6 +5046,37 @@ final class ReadableMethodEmitter {
             return new VectorLoop(condition.toString(), vector.lines, index);
         }
 
+        // Every access uses the same induction variable. Even if two arrays
+        // alias, distinct iterations cannot touch each other's elements.
+        // Preserve the original load/store order within each group of lanes.
+        private void writePointwiseFloats(Loop loop, CountedLoop counted, LoopGuard guard, String end, int indent) {
+            if(guard.condition == null || guard.step != 1 || loop.members.size() != 2
+                    || counted.update.local != guard.counter || activeBuffer != null) return;
+            Block body = loop.header.yes == loop.exit ? loop.header.no : loop.header.yes;
+            List<Step> steps = body.steps;
+            if(steps.size() < 2 || steps.size() > 32 || steps.getLast() != counted.update) return;
+            VectorBody vector = new VectorBody(guard, true);
+            for(Step step : steps.subList(0, steps.size() - 1)) {
+                if(step.kind == Kind.LET && !step.value.shared) {
+                    String load = vector.operand(step.expression);
+                    if(load == null) return;
+                    vector.lines.add("const auto " + step.value.name + " = " + load + ";");
+                    vector.loads.put(step.value.canonical(), step.value.name);
+                } else if(step.kind == Kind.EFFECT && step.expression.arrayStore) {
+                    String target = vector.address(step.expression);
+                    if(target == null) return;
+                    String value = vector.operand(step.expression.values.get(2));
+                    if(value == null) return;
+                    vector.lines.add("(" + value + ").store(" + target + ");");
+                } else return;
+            }
+            if(vector.destination == null || vector.inputs.isEmpty()) return;
+            String i = guard.counter.read();
+            line(indent, "for (; " + end + " - " + i + " >= 4; " + i + " += 4) {");
+            for(String statement : vector.lines) line(indent + 1, statement);
+            line(indent, "}");
+        }
+
         // Process complete groups within the current safepoint budget. A
         // scalar tail handles short spans and leaves live locals up to date.
         private void writeIntegerVectors(Loop loop, CountedLoop counted, LoopGuard guard, String end, int indent) {
@@ -5096,7 +5136,14 @@ final class ReadableMethodEmitter {
             final List<String> lines = new ArrayList<>();
             String destination;
 
-            VectorBody(LoopGuard guard) { this.guard = guard; }
+            final boolean pointwise;
+
+            VectorBody(LoopGuard guard) { this(guard, false); }
+
+            VectorBody(LoopGuard guard, boolean pointwise) {
+                this.guard = guard;
+                this.pointwise = pointwise;
+            }
 
             String integer(Value value) {
                 Expr expr = inlined(value);
@@ -5133,7 +5180,10 @@ final class ReadableMethodEmitter {
 
             String operand(Value value) {
                 Expr expr = inlined(value);
-                if(expr == null) return loads.get(value.canonical());
+                return expr == null ? loads.get(value.canonical()) : operand(expr);
+            }
+
+            String operand(Expr expr) {
                 if(expr.integerOperation != FMUL && expr.integerOperation != FADD) return load(expr);
                 String left = operand(expr.values.getFirst()), right = operand(expr.values.getLast());
                 if(left == null || right == null) return null;
@@ -5148,13 +5198,14 @@ final class ReadableMethodEmitter {
             String address(Expr expr) {
                 boolean integer = "std::int32_t".equals(expr.arrayElement);
                 if(!integer && !"float".equals(expr.arrayElement)) return null;
+                if(pointwise && (integer || !reads(expr.values.get(1), guard.counter))) return null;
                 ArrayViewKey key = arrayViewKey(expr.values.getFirst(), expr.arrayElement);
                 Affine offset = state.value(expr.values.get(1));
                 if(key == null || !key.confined || key.local == null || !guard.arrays.contains(key)
                         || offset == null) return null;
                 String view = arrayViews.get(key);
                 long stride = offset.terms.getOrDefault(guard.counter, 0L);
-                String index = integer ? expr.values.get(1).code() : firstLane(offset);
+                String index = integer || pointwise ? expr.values.get(1).code() : firstLane(offset);
                 String address = view + ".address_unchecked(" + index + ")";
                 if(expr.arrayStore) {
                     destination = view;

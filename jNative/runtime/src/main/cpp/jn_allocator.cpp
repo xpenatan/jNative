@@ -97,9 +97,7 @@ void ManagedArena::deallocate(void* value) noexcept {
 std::pair<std::size_t, std::size_t> ManagedArena::sweep(bool destroy_all) noexcept {
     std::size_t count = 0, bytes = 0;
     for (auto page = pages_; page; page = page->next) {
-        // Larger allocations are owned by the heap's pointer queues; none of
-        // their slots can carry arena ownership, so do not scan their payloads.
-        if (page->bin >= small_bins || !page->live) continue;
+        if (!page->live) continue;
         auto storage = reinterpret_cast<unsigned char*>(page) + sizeof(Page) + (alignment - sizeof(Block));
         for (std::size_t i = 0; i < page->used; ++i, storage += page->stride) {
             auto block = reinterpret_cast<Block*>(storage);
@@ -131,7 +129,7 @@ std::pair<std::size_t, std::size_t> ManagedArena::sweep(bool destroy_all) noexce
 }
 void ManagedArena::clear_marks() noexcept {
     for (auto page = pages_; page; page = page->next) {
-        if (page->bin >= small_bins || !page->live) continue;
+        if (!page->live) continue;
         auto storage = reinterpret_cast<unsigned char*>(page) + sizeof(Page) + (alignment - sizeof(Block));
         for (std::size_t i = 0; i < page->used; ++i, storage += page->stride) {
             auto block = reinterpret_cast<Block*>(storage);

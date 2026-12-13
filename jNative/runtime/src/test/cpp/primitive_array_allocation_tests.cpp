@@ -105,21 +105,23 @@ template<class T, bool Confined = false> void single_allocation(const char* desc
         }
         require(caught && cleaned && heap.statistics().first == 0, "Primitive construction failure leaked its shell");
     }
-    // Small pooled arrays need no secondary ownership allocation. Larger
-    // pooled and system arrays still exercise queue failure after construction.
+    // Pooled arrays need no secondary ownership allocation. A system
+    // array still exercises queue failure after construction.
     require(queue.empty() && current_thread()->queued_allocations == 0, "Fault probe needs an empty heap queue");
     std::vector<Object*>().swap(queue);
+    for (std::int32_t count : {33, 1024}) {
+        current_thread()->arena->trim(0);
+        {
+            AllocationProbe probe(2);
+            ArrayType::create(count, descriptor);
+            require(probe.attempts == 1 && queue.empty() && heap.statistics().first == 1,
+                    "Pooled adoption allocated a secondary ownership queue");
+        }
+        heap.collect();
+    }
     current_thread()->arena->trim(0);
     {
-        AllocationProbe probe(2);
-        ArrayType::create(33, descriptor);
-        require(probe.attempts == 1 && queue.empty() && heap.statistics().first == 1,
-                "Pooled adoption allocated a secondary ownership queue");
-    }
-    heap.collect();
-    current_thread()->arena->trim(0);
-    const auto large_count = static_cast<std::int32_t>(4194304 / sizeof(typename PrimitiveArray<T>::Field) + 1);
-    for (std::int32_t count : {std::int32_t(1024), large_count}) {
+        const auto count = static_cast<std::int32_t>(4194304 / sizeof(typename PrimitiveArray<T>::Field) + 1);
         bool caught = false, cleaned = false;
         {
             AllocationProbe probe(2);
@@ -198,9 +200,10 @@ void reference_allocation() {
     try { ReferenceArray::allocation_size(static_cast<std::size_t>(INT32_MAX) + 1, 1); }
     catch (const std::bad_array_new_length&) { count_caught = true; }
     require(count_caught, "Reference count overflow was accepted");
-    for (std::int32_t count : {33, 1024, 524288}) {
-        // Fail a small block or queued ownership for a larger pooled/system block.
-        const std::size_t failure = count == 33 ? 1 : 2;
+    const auto system_count = static_cast<std::int32_t>(4194304 / sizeof(ReferenceArray::Field) + 1);
+    for (std::int32_t count : {33, 1024, system_count}) {
+        // Fail initial allocation for pooled blocks, queue adoption for system blocks.
+        const std::size_t failure = count == system_count ? 2 : 1;
         std::vector<Object*>().swap(queue);
         current_thread()->arena->trim(0);
         bool caught = false, cleaned;
@@ -236,6 +239,16 @@ void allocator_contracts() {
     require(arena->reserved_bytes() == 0, "Empty allocation pages were retained");
     // Medium size-class edges and the system-allocation fallback retain their
     // size metadata, alignment and neighbors through reuse.
+    for (std::size_t stride = 1024; stride <= 4 * 1024 * 1024; stride *= 2) {
+        const std::size_t intermediate = stride / 2 + stride / 8;
+        for (auto required : {stride / 2 + sizeof(void*) + 1, intermediate, intermediate + 1, stride}) {
+            auto block = managed_allocate(required - sizeof(void*));
+            require(managed_allocation_size(block) == (required <= intermediate ? intermediate : stride),
+                    "Incorrect size class at pooled allocation boundary");
+            managed_deallocate(block);
+        }
+        arena->trim(0);
+    }
     for (std::size_t payload : {512, 1024, 4096, 16384, 65536}) {
         auto block = managed_allocate(payload + 48);
         require(managed_allocation_size(block) == payload + payload / 4,

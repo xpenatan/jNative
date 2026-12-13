@@ -385,6 +385,7 @@ tasks.register<Test>("platformTest") {
         includeTestsMatching("*BenchmarkComparisonTest")
         includeTestsMatching("*IndexedBufferLoopsTest")
         includeTestsMatching("*GuardedArrayLoopsTest")
+        includeTestsMatching("*GuardedConstantCopyTest")
         includeTestsMatching("*ConfinedArraysTest")
         includeTestsMatching("*ArrayListAppendTest")
         includeTestsMatching("*LiteralCacheTest")

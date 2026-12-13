@@ -4,7 +4,11 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <new>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 namespace jnative {
 class Heap;
@@ -75,14 +79,30 @@ class ManagedArena {
     void release_local(Block* block) noexcept;
     void drain_remote() noexcept;
     JNATIVE_NOINLINE Page* acquire_page(std::size_t bin, std::size_t stride);
+    // Pooled requests above 512 bytes need a ceiling power of two
+    // between 2^10 and 2^22. The input to the bit scan is never zero.
+    static unsigned page_shift(std::size_t required) {
+        const auto last = static_cast<unsigned>(required - 1);
+#if defined(__clang__) || defined(__GNUC__)
+        return std::numeric_limits<unsigned>::digits - __builtin_clz(last);
+#elif defined(_MSC_VER)
+        unsigned long index;
+        _BitScanReverse(&index, last);
+        return static_cast<unsigned>(index + 1);
+#else
+        unsigned shift = 10;
+        while ((1u << shift) <= last) ++shift;
+        return shift;
+#endif
+    }
     JNATIVE_FORCEINLINE void* allocate(std::size_t bytes) {
         auto bin = (std::max<std::size_t>(bytes, sizeof(Block*)) + sizeof(Block) - 1) / 16;
         auto stride = align_size((bin + 1) * 16);
         if (bytes > small_limit) {
-            bin = small_bins;
-            stride = 1024;
             const auto required = bytes + sizeof(Block);
-            while (stride < required) { stride *= 2; bin += 2; }
+            const auto shift = page_shift(required);
+            bin = small_bins + 2 * (shift - 10);
+            stride = std::size_t(1) << shift;
             const auto intermediate = stride / 2 + stride / 8;
             if (required <= intermediate) stride = intermediate;
             else ++bin;
@@ -113,13 +133,13 @@ public:
     ManagedArena(const ManagedArena&) = delete;
     ManagedArena& operator=(const ManagedArena&) = delete;
     static void deallocate(void* value) noexcept;
-    // Dense small slots own adopted objects directly. Sparse larger classes
-    // retain pointer queues: scanning their widely spaced headers costs more
-    // than queue insertion. Raw native allocations remain unowned.
+    // Arrays with the standard delete contract can be swept directly even
+    // on medium pages. Each occupied page holds at most 25 such slots.
+    // Keep custom large objects and allocations outside this heap on queues.
     static JNATIVE_FORCEINLINE std::size_t adopt(void* value, Heap* heap, bool standard_delete = false) noexcept {
         auto block = static_cast<Block*>(value) - 1;
         auto page = block->page();
-        if (!page || page->bin >= small_bins || page->arena->owner_ != heap) return 0;
+        if (!page || (!standard_delete && page->bin >= small_bins) || page->arena->owner_ != heap) return 0;
         block->page_flags |= standard_delete ? 3 : 1;
         return page->stride;
     }
