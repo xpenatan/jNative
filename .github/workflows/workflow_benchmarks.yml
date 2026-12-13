@@ -13,6 +13,10 @@ on:
         default: '.*'
         type: string
         required: true
+      baseline:
+        description: Optional earlier jNative commit for paired measurements on the same runner
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -34,19 +38,39 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/checkout@v6
+        if: inputs.baseline != ''
+        with:
+          ref: ${{ inputs.baseline }}
+          path: previous
+          persist-credentials: false
       - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1
         with:
           version: '25.0'
           distribution: graalvm
           cache: gradle
-      - name: Compare jNative, GraalVM Native Image and C++ on ARM64
+      - name: Configure ARM64 tools
         run: |
           uname -m
           test "$(uname -m)" = aarch64
           native-image --version
           c++ --version
           printf 'nativeImage=%s\n' "$(command -v native-image)" > "$RUNNER_TEMP/comparison.properties"
+      - name: Build and verify the earlier commit
+        if: inputs.baseline != ''
+        working-directory: previous
+        run: |
+          git rev-parse HEAD
           bash ./gradlew :tests:conformance:compareImplementations \
             "-PcomparisonTools=$RUNNER_TEMP/comparison.properties" \
             "-PcomparisonSuite=$SUITE" "-PcomparisonCases=$CASES" \
+            -PcomparisonRun=prior -PcomparisonProcesses=1 -PcomparisonCalibrate=false \
+            -PcomparisonCppTuning=false --max-workers=2 --console=plain --stacktrace
+          echo "PRIOR_PROBE=$PWD/tests/conformance/build/compare/prior/j/b" >> "$GITHUB_ENV"
+      - name: Compare jNative, GraalVM Native Image and C++ on ARM64
+        run: |
+          bash ./gradlew :tests:conformance:compareImplementations \
+            "-PcomparisonTools=$RUNNER_TEMP/comparison.properties" \
+            "-PcomparisonSuite=$SUITE" "-PcomparisonCases=$CASES" \
+            "-PcomparisonBaseline=${PRIOR_PROBE:-}" \
             -PcomparisonRun=arm64 --max-workers=2 --console=plain --stacktrace

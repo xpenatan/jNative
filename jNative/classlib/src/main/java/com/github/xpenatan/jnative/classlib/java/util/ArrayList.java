@@ -1,9 +1,11 @@
 package com.github.xpenatan.jnative.classlib.java.util;
 
+import com.github.xpenatan.jnative.interop.NativeInclude;
 import com.github.xpenatan.jnative.substitution.SubstituteClass;
 import java.io.Serializable;
 import java.util.*;
 
+@NativeInclude("jn_collections.hpp")
 @SubstituteClass("java.util.ArrayList")
 public class ArrayList<E> extends AbstractList<E>
         implements List<E>, RandomAccess, Cloneable, Serializable {

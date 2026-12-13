@@ -40,6 +40,8 @@ final class ReadableMethodEmitter {
     private final NativeBuildRequest request;
     private final Program.Method method;
     private final List<AbstractInsnNode> instructions = new ArrayList<>();
+    private final List<String> entryCursors = new ArrayList<>();
+    private final Map<MethodInsnNode, String> entryOperations = new IdentityHashMap<>();
     private final Map<AbstractInsnNode, Integer> positions = new IdentityHashMap<>();
     private final Map<Integer, Integer> lines = new HashMap<>();
     private final List<Block> blocks = new ArrayList<>();
@@ -313,6 +315,7 @@ final class ReadableMethodEmitter {
                         .map(parameter -> parameter.name + (reference(parameter.type) ? "_argument" : "")).toList();
                 out.append("    if (").append(packedCopy.guard(arguments)).append(") return;\n");
             }
+            for(String cursor : entryCursors) out.append("    ").append(cursor).append('\n');
             int rootFramePosition = out.length();
             Writer writer = new Writer(out);
             if(rootedReferences && (method.bytecode().access & ACC_STATIC) == 0)
@@ -1049,6 +1052,9 @@ final class ReadableMethodEmitter {
             starts.add(positions.get(handler.end));
             starts.add(positions.get(handler.handler));
         }
+        if(!request.stackTraces().javaFrames() && method.bytecode().tryCatchBlocks.isEmpty())
+            LocalEntryIteration.plan(program, method, backend, names, instructions, starts, usedNames,
+                    entryCursors, entryOperations);
         var points = new ArrayList<>(starts);
         for(int i = 0; i < points.size(); ++i) {
             int start = points.get(i);
@@ -1570,6 +1576,7 @@ final class ReadableMethodEmitter {
                 continue;
             }
             if(instruction instanceof TypeInsnNode type) {
+                if(localEntryCast(current, i)) continue;
                 objectInstruction(type);
                 continue;
             }
@@ -2068,6 +2075,8 @@ final class ReadableMethodEmitter {
                         operands,
                         rendered -> {
                             String self = isStatic ? null : rendered.getFirst();
+                            String cursor = entryOperations.get(call);
+                            if(cursor != null) return cursor.formatted(self);
                             List<String> values =
                                     rendered.subList(isStatic ? 0 : 1, rendered.size());
                             if(activeBuffer != null && activeBuffer.call == call)
@@ -2107,7 +2116,10 @@ final class ReadableMethodEmitter {
                             if((isStatic || call.getOpcode() == INVOKESPECIAL)
                                     && backend.initializedCall(method.id(), call, declaration, knownInitializers))
                                 member = names.initializedMethod(declaration);
-                            else if(backend.inlineImplementation(declaration)) member = names.inlineMethod(declaration);
+                            // The inline helper is nonvirtual. An unresolved receiver must
+                            // dispatch through the virtual member, including bridge methods.
+                            else if((isStatic || call.getOpcode() == INVOKESPECIAL)
+                                    && backend.inlineImplementation(declaration)) member = names.inlineMethod(declaration);
                             if(isStatic)
                                 return classReference(owner)
                                         + "::"
@@ -3179,6 +3191,15 @@ final class ReadableMethodEmitter {
                         && (f.access & ACC_STATIC) != 0);
     }
 
+    // A local entry cursor returns the actual Node, which implements
+    // Map.Entry. The same-block requirement excludes alternate producers.
+    private boolean localEntryCast(Block current, int index) {
+        return index > current.start && instructions.get(index) instanceof TypeInsnNode cast
+                && cast.getOpcode() == CHECKCAST && cast.desc.equals("java/util/Map$Entry")
+                && instructions.get(index - 1) instanceof MethodInsnNode next
+                && next.name.equals("next") && entryOperations.containsKey(next);
+    }
+
     private boolean boundedLoopBody(Loop loop, boolean managedEffects) {
         // Preserve existing synchronized-loop eligibility without extending its proof.
         if(managedEffects && (method.bytecode().access & ACC_SYNCHRONIZED) != 0)
@@ -3195,7 +3216,16 @@ final class ReadableMethodEmitter {
                 AbstractInsnNode instruction = instructions.get(i);
                 int opcode = instruction.getOpcode();
                 if(boundedIntrinsic(instruction)) continue;
+                if(managedEffects && !entryOperations.isEmpty()
+                        && instruction instanceof TypeInsnNode cast && opcode == CHECKCAST
+                        && (localEntryCast(member, i) || backend.exactTypeCheck(cast.desc))) continue;
                 if(managedEffects && instruction instanceof MethodInsnNode call) {
+                    // Only the lowered iterator operations have constant work
+                    // on success. A failure exits this handler-free method.
+                    if(entryOperations.containsKey(call) && call.owner.equals("java/util/Iterator")) {
+                        if((count += 16) > 256) return false;
+                        continue;
+                    }
                     int work = backend.boundedCallWork(method.id(), call);
                     if(work == 0) work = backend.cooperativeCallWork(method.id(), call);
                     if(work == 0 || (count += work) > 256) return false;
@@ -4348,6 +4378,8 @@ final class ReadableMethodEmitter {
                 out.line(indent + 1, "}");
             }
             out.writeLoopBody(body, indent + 1, counted, headerUpdate, null);
+            if(out.canMoveUpdate(counted) && pollBudget == null && !shortLoop)
+                out.repeatListAppend(loop, counted, invert, headerUpdate, indent + 1);
             out.label(header, indent + 1);
             out.line(indent, initialTestSatisfied ? "} while (" + header.condition(invert) + ");" : "}");
             out.reset();
@@ -5937,6 +5969,40 @@ final class ReadableMethodEmitter {
                             + "), "
                             + initial
                             + ");");
+        }
+
+        // Repeated add of an invariant local, string literal or null. Require
+        // the exact built-in target and no other observable action per trip.
+        void repeatListAppend(Loop loop, CountedLoop counted, boolean invert, boolean headerUpdate, int indent) {
+            if(!backend.singleEntryThread() || loop.members.size() != 2
+                    || counted.update.expression.incrementAmount != 1 || !exceptionTable.isEmpty()) return;
+            Expr condition = loop.header.condition.expression;
+            if(!"<".equals(invert ? inverseComparison(condition.comparisonOperator) : condition.comparisonOperator)
+                    || !reads(condition.values.getFirst(), counted.update.local)) return;
+            Value limit = condition.values.getLast();
+            Expr bound = inlined(limit);
+            if(bound == null || bound.directLocal == null && !(readIdentity(limit) instanceof Integer)) return;
+            Block body = loop.header.yes == loop.exit ? loop.header.no : loop.header.yes;
+            int start = body.start;
+            if(body.end - start != 6 || !(instructions.get(start) instanceof VarInsnNode list)
+                    || list.getOpcode() != ALOAD || !(instructions.get(start + 2) instanceof MethodInsnNode call)
+                    || !call.name.equals("add") || !call.desc.equals("(Ljava/lang/Object;)Z")
+                    || instructions.get(start + 3).getOpcode() != POP
+                    || instructions.get(start + 4).getOpcode() != IINC
+                    || instructions.get(start + 5).getOpcode() != GOTO) return;
+            AbstractInsnNode value = instructions.get(start + 1);
+            if(value.getOpcode() != ALOAD && value.getOpcode() != ACONST_NULL
+                    && !(value instanceof LdcInsnNode literal && literal.cst instanceof String)) return;
+            MethodId target = backend.directTarget(call);
+            if(target == null || !target.owner().equals("java/util/ArrayList")) return;
+            ClassNode owner = program.classes().get(target.owner());
+            if(!"jn_collections.hpp".equals(Annotations.value(
+                    Annotations.all(owner.visibleAnnotations, owner.invisibleAnnotations), "NativeInclude"))) return;
+            String index = counted.update.local.name;
+            String remaining = "static_cast<std::int64_t>(" + limit.code() + ") - " + index
+                    + (headerUpdate ? " - 1" : "");
+            line(indent, index + " += ::jnative::repeat_list_append(static_cast<" + names.className(target.owner())
+                    + "*>(" + local(list).read() + "), " + remaining + ");");
         }
 
         // A checked loop with a literal bound can poll once before its

@@ -66,10 +66,10 @@ class ManagedArena {
     static constexpr std::size_t small_bins = small_limit / 16 + 1;
     // Reuse individual large blocks up to the default allocation working set.
     static constexpr std::size_t pooled_limit = 4 * 1024 * 1024 - sizeof(void*);
-    // Two classes per doubling from 512 bytes up to 4 MiB. A power-of-two
-    // payload plus the Java object and allocation headers can use the
-    // intermediate class instead of consuming almost twice its size.
-    static constexpr std::size_t bin_count = small_bins + 2 * 13;
+    // Allow one cache line for both headers on a power-of-two payload.
+    // Keep the existing intermediate and full classes for other sizes.
+    // The extra line also staggers adjacent headers across cache sets.
+    static constexpr std::size_t bin_count = small_bins + 3 * 13;
     Page* available_[bin_count]{};
     Page* pages_ = nullptr;
     std::atomic<Block*> remote_{nullptr};
@@ -102,11 +102,15 @@ class ManagedArena {
         if (bytes > small_limit) {
             const auto required = bytes + sizeof(Block);
             const auto shift = page_shift(required);
-            bin = small_bins + 2 * (shift - 10);
+            bin = small_bins + 3 * (shift - 10);
             stride = std::size_t(1) << shift;
+            const auto compact = stride / 2 + 64;
             const auto intermediate = stride / 2 + stride / 8;
-            if (required <= intermediate) stride = intermediate;
-            else ++bin;
+            if (required <= compact) stride = compact;
+            else if (required <= intermediate) {
+                ++bin;
+                stride = intermediate;
+            } else bin += 2;
         }
         Page* page = available_[bin];
         if (!page) page = acquire_page(bin, stride);

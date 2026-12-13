@@ -51,7 +51,7 @@ public final class ProjectComparison {
         Path cppSource = Path.of(args[4]).resolve(definition.cppSource()).toAbsolutePath().normalize();
         if(!Files.isRegularFile(cppSource)) throw new IllegalArgumentException("Missing C++ workload: " + cppSource);
         Path baseline = args[7].isBlank() ? null : Path.of(args[7]).toAbsolutePath().normalize();
-        if(baseline != null && !Files.isRegularFile(baseline))
+        if(baseline != null && !Files.isRegularFile(baseline) && !Files.isDirectory(baseline))
             throw new IllegalArgumentException("Missing prior jNative executable: " + baseline);
         Path toolsFile = Path.of(args[0]).toAbsolutePath().normalize();
         var tools = new Properties();
@@ -93,7 +93,8 @@ public final class ProjectComparison {
         config.setProperty("profileGc", "false");
         config.setProperty("runName", "measurements");
         config.putAll(calibrationOptions);
-        if(baseline != null) config.setProperty(suite + ".Baseline", baseline.toString());
+        if(baseline != null) config.setProperty(suite + ".Baseline",
+                verifiedBaseline(baseline, suite, configuration.getParent()).toString());
         Path combined = output.resolve("benchmark.properties");
         try(var writer = Files.newBufferedWriter(combined)) {
             config.store(writer, "Project-owned jNative / GraalVM Native Image / C++ comparison");
@@ -102,6 +103,23 @@ public final class ProjectComparison {
         BenchmarkScores.main(new String[]{combined.toString(), output.toString()});
         System.out.println("Total build, verification and measurement time: "
                 + Duration.between(started, Instant.now()).toMillis() + " ms");
+    }
+
+    // A prior build directory contains the hashes of the exact class files
+    // consumed by its compiler. Keep direct executable paths for local runs.
+    static Path verifiedBaseline(Path prior, String suite, Path current) throws IOException {
+        if(!Files.isDirectory(prior)) return prior;
+        var hashes = Files.readAllLines(prior.resolve("inputs.csv")).stream().sorted().toList();
+        if(hashes.size() < 2 || !hashes.equals(Files.readAllLines(current.resolve("inputs.csv")).stream().sorted().toList()))
+            throw new IOException("Benchmark bytecode differs from the previous build for " + suite);
+        Properties config = new Properties();
+        try(var reader = Files.newBufferedReader(prior.resolve("benchmark.properties"))) {
+            config.load(reader);
+        }
+        String path = config.getProperty(suite + ".jNative");
+        if(path == null || !Files.isRegularFile(Path.of(path)))
+            throw new IOException("Missing previous jNative executable for " + suite);
+        return Path.of(path);
     }
 
     static List<String> selectedSuites(String selection) {

@@ -26,6 +26,25 @@ class BenchmarkComparisonTest {
     Path temporary;
 
     @Test
+    void pairedBuildRequiresIdenticalFixtureClasses() throws Exception {
+        Path prior = Files.createDirectory(temporary.resolve("prior"));
+        Path current = Files.createDirectory(temporary.resolve("current"));
+        Path executable = Files.createFile(prior.resolve("previous"));
+        var config = new Properties();
+        config.setProperty("general.jNative", executable.toString());
+        try(var out = Files.newBufferedWriter(prior.resolve("benchmark.properties"))) {
+            config.store(out, null);
+        }
+        Files.writeString(prior.resolve("inputs.csv"), "File,SHA256\nA.class,123\nB.class,234\n");
+        Files.writeString(current.resolve("inputs.csv"), "File,SHA256\nB.class,234\nA.class,123\n");
+        assertEquals(executable, ProjectComparison.verifiedBaseline(prior, "general", current));
+        assertThrows(IOException.class, () -> ProjectComparison.verifiedBaseline(prior, "allocation", current));
+        Files.writeString(current.resolve("inputs.csv"), "File,SHA256\nA.class,345\nB.class,234\n");
+        assertThrows(IOException.class, () -> ProjectComparison.verifiedBaseline(prior, "general", current));
+        assertEquals(executable, ProjectComparison.verifiedBaseline(executable, "general", current));
+    }
+
+    @Test
     void workerAndScalarAffinityMasksAreIndependentAndValidated() {
         var settings = new Properties();
         assertEquals("1", BenchmarkScores.affinity(settings, false));

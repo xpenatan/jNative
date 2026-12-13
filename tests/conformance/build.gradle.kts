@@ -388,6 +388,7 @@ tasks.register<Test>("platformTest") {
         includeTestsMatching("*GuardedConstantCopyTest")
         includeTestsMatching("*ConfinedArraysTest")
         includeTestsMatching("*ArrayListAppendTest")
+        includeTestsMatching("*LocalCollectionLoopsTest")
         includeTestsMatching("*LiteralCacheTest")
         includeTestsMatching("*WriteOnlyArrayRootsTest")
         includeTestsMatching("*DispatchHandoffRootsTest")

@@ -26,10 +26,18 @@ class ArrayListAppendTest {
                 public class Append {
                     static class Indexed extends ArrayList<String> {
                         int indexed;
+                        int appended;
+                        @Override public boolean add(String value) {
+                            appended++;
+                            return super.add(value);
+                        }
                         @Override public void add(int index, String value) {
                             indexed++;
                             super.add(index, value);
                         }
+                    }
+                    static void repeat(ArrayList<String> list, int count) {
+                        for(int i = 0; i < count; i++) list.add("same");
                     }
                     static void check(ArrayList<String> list) {
                         List<String> view = list;
@@ -74,6 +82,9 @@ class ArrayListAppendTest {
                         growth();
                         Indexed list = new Indexed();
                         check(list);
+                        int before = list.appended;
+                        repeat(list, 129);
+                        if(list.appended != before + 129) throw new AssertionError();
                         System.out.println(list.indexed);
                     }
                 }
@@ -83,8 +94,14 @@ class ArrayListAppendTest {
         var expected = ProcessHarness.run(temporary,
                 List.of(ProcessHarness.java(), "-cp", classes.toString(), "Append"), Duration.ofSeconds(30));
         assertEquals(0, expected.exitCode(), expected.text());
-        var result = ProcessHarness.behavioralBuilder().classpath(classes).mainClass("Append")
-                .buildRoot(temporary.resolve("out")).buildType(buildType).build();
+        var builder = ProcessHarness.behavioralBuilder().classpath(classes).mainClass("Append")
+                .buildRoot(temporary.resolve("out")).buildType(buildType);
+        var generated = builder.generate();
+        Path directory = generated.request().generatedSourcesDirectory();
+        String cpp = Files.readString(directory.resolve("java_inline.hpp"))
+                + Files.readString(directory.resolve("classes/Append.cpp"));
+        assertFalse(cpp.contains("repeat_list_append("), "The subclass can observe every add");
+        var result = builder.compile(generated);
         assertEquals(expected, ProcessHarness.run(temporary, List.of(result.executable().toString()),
                 Duration.ofSeconds(60), Map.of("JNATIVE_GC_INTERVAL", "1")));
     }

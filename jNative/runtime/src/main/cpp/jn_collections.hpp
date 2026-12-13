@@ -3,6 +3,24 @@
 #include "jn_arrays.hpp"
 
 namespace jnative {
+// The first add in a group always goes through the Java implementation,
+// including its growth and failure paths. Fill only existing spare capacity
+// with the same reference. Keep the loop's 64-iteration polling bound.
+template<class List>
+inline std::int32_t repeat_list_append(List* list, std::int64_t remaining) {
+    const auto count = list->count.get();
+    const auto storage = static_cast<ReferenceArray*>(list->values.get());
+    if (count <= 0 || count >= storage->length || !storage->accepts_any_reference || remaining <= 0) return 0;
+    const auto available = std::min<std::int32_t>(63, storage->length - count);
+    const auto extra = static_cast<std::int32_t>(std::min<std::int64_t>(available, remaining));
+    auto slots = storage->data() + count;
+    auto value = slots[-1].get();
+    for (std::int32_t i = 0; i < extra; ++i) slots[i].set(value);
+    list->count.set(count + extra);
+    list->modCount.set(add(list->modCount.get(), extra));
+    return extra;
+}
+
 // The caller roots the immutable source String across each bounded copy.
 inline void collection_append_text(std::u16string& output, const std::u16string& value) {
     for (std::size_t from = 0; from < value.size();) {

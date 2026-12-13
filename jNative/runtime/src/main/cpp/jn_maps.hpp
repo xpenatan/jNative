@@ -3,6 +3,31 @@
 #include <algorithm>
 
 namespace jnative {
+// The emitter proves that the iterator is local and only hasNext and next
+// are observed. Its original Java local holds the map, so the ordinary
+// liveness analysis keeps the owner rooted across calls. The saved next
+// node can become detached after a modification and needs its own root.
+template<class Map, class Node> class LocalEntryCursor {
+    LocalRoot<> next_;
+    std::int32_t expected_ = 0;
+public:
+    Object* start(Object* owner) {
+        auto map = static_cast<Map*>(require_non_null(owner));
+        expected_ = map->changes.get();
+        next_.set(map->head.get());
+        return owner;
+    }
+    std::int32_t has_next(Object*) const { return next_.get() != nullptr; }
+    Object* advance(Object* owner) {
+        if (expected_ != static_cast<Map*>(owner)->changes.get())
+            raise("java/util/ConcurrentModificationException");
+        auto current = static_cast<Node*>(next_.get());
+        if (!current) raise("java/util/NoSuchElementException");
+        next_.set(current->after.get());
+        return current;
+    }
+};
+
 inline Object* hashmap_first_node(ReferenceArray* table, std::int32_t hash) {
     // HashMap's private table starts at capacity >= 1 and only doubles. The
     // mask therefore proves the index is in range, including negative hashes.

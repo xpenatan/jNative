@@ -241,10 +241,13 @@ void allocator_contracts() {
     // Medium size-class edges and the system-allocation fallback retain their
     // size metadata, alignment and neighbors through reuse.
     for (std::size_t stride = 1024; stride <= 4 * 1024 * 1024; stride *= 2) {
+        const std::size_t compact = stride / 2 + 64;
         const std::size_t intermediate = stride / 2 + stride / 8;
-        for (auto required : {stride / 2 + sizeof(void*) + 1, intermediate, intermediate + 1, stride}) {
+        for (auto required : {stride / 2 + sizeof(void*) + 1, compact, compact + 1,
+                              intermediate, intermediate + 1, stride}) {
             auto block = managed_allocate(required - sizeof(void*));
-            require(managed_allocation_size(block) == (required <= intermediate ? intermediate : stride),
+            const auto expected = required <= compact ? compact : required <= intermediate ? intermediate : stride;
+            require(managed_allocation_size(block) == expected,
                     "Incorrect size class at pooled allocation boundary");
             managed_deallocate(block);
         }
@@ -252,7 +255,7 @@ void allocator_contracts() {
     }
     for (std::size_t payload : {512, 1024, 4096, 16384, 65536}) {
         auto block = managed_allocate(payload + 48);
-        require(managed_allocation_size(block) == payload + payload / 4,
+        require(managed_allocation_size(block) == payload + 64,
                 "Power-of-two array payload wasted a full size class");
         managed_deallocate(block);
     }
