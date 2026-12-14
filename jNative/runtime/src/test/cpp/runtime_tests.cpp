@@ -1402,7 +1402,7 @@ void bounded_hash_attempts() {
     // A pointer cast by itself would put all these aligned objects into
     // very few buckets. Check distribution without pinning a hash value.
     std::unique_ptr<Object[]> neighbors(new Object[256 * 32]);
-    for (unsigned stride : {1u, 2u, 4u, 8u, 16u, 32u}) {
+    for (unsigned stride : {1u, 2u, 3u, 4u, 5u, 8u, 13u, 16u, 24u, 32u}) {
         bool used[256]{}, spread[256]{};
         unsigned distinct = 0, distinct_spread = 0;
         for (unsigned i = 0; i < 256; ++i) {

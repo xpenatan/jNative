@@ -454,11 +454,16 @@ Object* buffer_copy(Object* target, Object* source) {
         auto input = from->storage->data() + source_offset;
         auto output = to->storage->data() + target_offset;
         const bool swap = width > 1 && from->little_endian.get() != to->little_endian.get();
-        const bool backward = from->storage == to->storage && target_offset > source_offset
-                && target_offset - source_offset < bytes;
-        // Up to 64 elements require no allocation, callbacks or safepoints.
-        if (count <= 64) copy_view_chunk(output, input, count, width, swap, backward);
-        else copy_large_view(to, from, output, input, count, width, swap, backward);
+        // A short same-order copy needs neither a poll nor an overlap
+        // test. memmove already chooses the safe direction for both views.
+        if (count <= 64 && !swap) {
+            std::memmove(output, input, bytes);
+        } else {
+            const bool backward = from->storage == to->storage && target_offset > source_offset
+                    && target_offset - source_offset < bytes;
+            if (count <= 64) copy_view_chunk(output, input, count, width, true, backward);
+            else copy_large_view(to, from, output, input, count, width, swap, backward);
+        }
         from->position.set(source_position + count);
         to->position.set(target_position + count);
     } else {

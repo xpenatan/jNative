@@ -1989,13 +1989,14 @@ void string_from_chars(Object* string, Object* characters);
 void string_from_chars(Object* string, Object* characters, std::int32_t offset, std::int32_t count);
 void initialize_runtime();
 JNATIVE_FORCEINLINE std::int32_t identity_hash(Object* object) {
-    // Nonmoving objects often occupy 32-byte slots. Fold slot and page
-    // bits into the low bits used by power-of-two tables. Normalizing by
-    // the null representation keeps identityHashCode(null) branch-free.
+    // Use a slot no larger than the smallest object. Narrow the slot
+    // number before mixing so a batch can use 32-bit lanes. Fold the
+    // next byte down for power-of-two strides and normalize null to zero.
     const auto address = reinterpret_cast<std::uintptr_t>(object)
             ^ reinterpret_cast<std::uintptr_t>(static_cast<Object*>(nullptr));
-    const auto slots = address ^ (address >> 5);
-    return signed32(static_cast<std::uint32_t>(slots ^ (slots >> 13)));
+    constexpr unsigned shift = sizeof(Object) >= 32 ? 5 : 4;
+    const auto slot = static_cast<std::uint32_t>(address >> shift);
+    return signed32(slot ^ (slot >> 8));
 }
 bool try_object_hash(std::int32_t* result, Object* object) noexcept;
 Object* object_string(Object* object);
