@@ -381,6 +381,7 @@ tasks.register<Test>("platformTest") {
         includeTestsMatching("*NativePortabilityTest.portableDecimalFormattingMatchesTheJvm")
         includeTestsMatching("*HeapGrowthTest")
         includeTestsMatching("*ScalarBuffersTest")
+        includeTestsMatching("*BufferTransfersTest")
         includeTestsMatching("*ArrayLengthViewsTest")
         includeTestsMatching("*BenchmarkComparisonTest")
         includeTestsMatching("*IndexedBufferLoopsTest")

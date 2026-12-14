@@ -241,14 +241,23 @@ Object* hashmap_put(Object* receiver, Object* key, Object* value, Hash hash, Equ
     code ^= unsigned_shift(code, 16);
     auto bucket = hashmap_bucket(fields.buckets.get(receiver), code);
     Object* node = bucket.first;
-    // Check chains before invoking equality, so the slow traversal never repeats
-    // an observable callback. It owns roots and polling for unbounded work.
-    if (node && fields.next.get(node))
-        return hashmap_put_slow(receiver, key, value, code, true, fields, hash, equals, make_node, make_buckets);
-    if (node && fields.hash.get(node) == code) {
+    // Distinct full hashes can share the same bucket. Skip at most four
+    // entries without calling Java, then leave longer chains to the rooted
+    // traversal. Stop at the first matching hash to preserve equality order.
+    unsigned skipped = 0;
+    while (node && fields.hash.get(node) != code) {
+        node = fields.next.get(node);
+        if (++skipped == 4 && node)
+            return hashmap_put_slow(receiver, key, value, code, true, fields, hash, equals, make_node, make_buckets);
+    }
+    if (node) {
         Object* stored = fields.key.get(node);
         std::int32_t matches = key == stored;
-        if (!matches && key && !object_equals.try_invoke(&matches, key, stored))
+        // An identical key can be replaced anywhere in the prefix. If
+        // equality may need to continue down the chain, delegate before
+        // any user callback so that each equality test runs only once.
+        if (!matches && (fields.next.get(node)
+                || (key && !object_equals.try_invoke(&matches, key, stored))))
             return hashmap_put_slow(receiver, key, value, code, true, fields, hash, equals, make_node, make_buckets);
         if (matches) {
             Object* old = fields.value.get(node);

@@ -581,7 +581,8 @@ public final class NativeBuffers {
     @SubstituteMethod(owner = "java.nio.IntBuffer", name = "put", descriptor = "(Ljava/nio/IntBuffer;)Ljava/nio/IntBuffer;")
     @SubstituteMethod(owner = "java.nio.LongBuffer", name = "put", descriptor = "(Ljava/nio/LongBuffer;)Ljava/nio/LongBuffer;")
     @SubstituteMethod(owner = "java.nio.ShortBuffer", name = "put", descriptor = "(Ljava/nio/ShortBuffer;)Ljava/nio/ShortBuffer;")
-    @NativeImport(value = "jnative::platform_ByteBuffer_put_d7f86c157c", managed = true, runtimeOnly = true, instance = true,
+    @NativeImport(value = "jnative::platform_ByteBuffer_put_d7f86c157c", managed = true, runtimeOnly = true,
+            managesRoots = true, instance = true,
             targets = {"java/nio/ByteBuffer.put(Ljava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;",
                     "java/nio/DoubleBuffer.put(Ljava/nio/DoubleBuffer;)Ljava/nio/DoubleBuffer;",
                     "java/nio/FloatBuffer.put(Ljava/nio/FloatBuffer;)Ljava/nio/FloatBuffer;",

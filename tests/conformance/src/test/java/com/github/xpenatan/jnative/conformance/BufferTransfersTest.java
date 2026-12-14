@@ -29,7 +29,8 @@ class BufferTransfersTest {
                     static void check%1$s(boolean direct, boolean alias, boolean swap, int gap, int count) {
                         ByteOrder order = ByteOrder.nativeOrder();
                         ByteOrder other = order == ByteOrder.LITTLE_ENDIAN ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN;
-                        ByteBuffer input = storage(direct), output = alias ? input : storage(direct);
+                        int capacity = 128 + count * %3$d;
+                        ByteBuffer input = storage(direct, capacity), output = alias ? input : storage(direct, capacity);
                         byte[] original = snapshot(input), expected = snapshot(output);
                         %1$sBuffer source = range(input, 32, order)%2$s;
                         %1$sBuffer target = range(output, 32 + gap, swap ? other : order)%2$s;
@@ -74,8 +75,8 @@ class BufferTransfersTest {
                 import java.nio.ReadOnlyBufferException;
                 import java.util.Arrays;
                 public class BufferTransfers {
-                    static ByteBuffer storage(boolean direct) {
-                        ByteBuffer result = direct ? ByteBuffer.allocateDirect(1024) : ByteBuffer.allocate(1024);
+                    static ByteBuffer storage(boolean direct, int capacity) {
+                        ByteBuffer result = direct ? ByteBuffer.allocateDirect(capacity) : ByteBuffer.allocate(capacity);
                         for(int i = 0; i < result.capacity(); i++) result.put(i, (byte)(i * 37 + 11));
                         // Quiet NaN payloads, infinities and signed zeros are copied as bytes.
                         result.order(ByteOrder.nativeOrder()).putInt(36, 0x7fc12345).putInt(40, 0x80000000);
@@ -83,22 +84,49 @@ class BufferTransfersTest {
                         return result;
                     }
                     static ByteBuffer range(ByteBuffer buffer, int offset, ByteOrder order) {
-                        return buffer.duplicate().position(offset).limit(offset + 400).slice().order(order);
+                        return buffer.duplicate().position(offset).slice().order(order);
                     }
                     static byte[] snapshot(ByteBuffer buffer) {
                         byte[] result = new byte[buffer.capacity()];
                         buffer.duplicate().clear().get(result);
                         return result;
                     }
+                    static void copyDuringCollection() throws InterruptedException {
+                        int count = 32769;
+                        IntBuffer input = ByteBuffer.allocateDirect(count * 4).asIntBuffer();
+                        for(int i = 0; i < count; ++i) input.put(i, i + 1);
+                        Thread collector = new Thread(() -> {
+                            for(int i = 0; i < 64; ++i) System.gc();
+                        });
+                        collector.start();
+                        for(int i = 0; i < 32; ++i) {
+                            input.rewind();
+                            // Only the copy itself holds the new view until put returns.
+                            IntBuffer result = ByteBuffer.allocateDirect(count * 4)
+                                    .order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().put(input);
+                            if(result.position() != count || result.get(0) != 1
+                                    || result.get(16384) != 16385 || result.get(count - 1) != count)
+                                throw new IllegalStateException("lost view during copy");
+                        }
+                        collector.join();
+                    }
                     %s
-                    public static void main(String[] args) {
+                    public static void main(String[] args) throws InterruptedException {
                         for(boolean direct : new boolean[]{false, true})
                             for(boolean alias : new boolean[]{false, true})
                                 for(boolean swap : new boolean[]{false, true})
                                     for(int gap : new int[]{-17, -8, -1, 0, 1, 8, 17})
-                                        for(int count : new int[]{0, 1, 7, 8, 9, 16, 17, 33}) {
+                                        for(int count : new int[]{0, 1, 7, 8, 9, 16, 17, 33, 64, 65}) {
                                             %s
                                         }
+                        // Positions 1 and 2 make these views overlap by all
+                        // but one byte, in both directions across two chunk boundaries.
+                        for(boolean direct : new boolean[]{false, true})
+                            for(boolean swap : new boolean[]{false, true}) {
+                                checkInt(direct, true, swap, -5, 32769);
+                                checkInt(direct, true, swap, -3, 32769);
+                            }
+                        copyDuringCollection();
                         System.out.println("all transfer bytes, positions, marks and failures verified");
                     }
                 }

@@ -1,4 +1,5 @@
 #include "jn_buffers.hpp"
+#include <algorithm>
 #include <cstring>
 
 namespace jnative {
@@ -357,7 +358,79 @@ template<class T> void copy_reversed(const std::uint8_t* source, std::uint8_t* t
     if (backward) {
         for (std::int32_t i = count; i > 0; --i) copy(i - 1);
     } else {
-        for (std::int32_t i = 0; i < count; ++i) copy(i);
+        std::int32_t i = 0;
+#if defined(__x86_64__) || defined(_M_X64) || defined(__ARM_NEON)
+        // Load the whole block before storing, including when the destination
+        // precedes the source by less than one element. Leave the tail scalar.
+        constexpr std::int32_t lanes = 16 / sizeof(T);
+        for (; i <= count - lanes; i += lanes) {
+            const auto offset = static_cast<std::size_t>(i) * sizeof(T);
+#if defined(__x86_64__) || defined(_M_X64)
+            __m128i bytes;
+            std::memcpy(&bytes, source + offset, sizeof(bytes));
+            bytes = _mm_or_si128(_mm_slli_epi16(bytes, 8), _mm_srli_epi16(bytes, 8));
+            if (sizeof(T) > 2) {
+                // Reverse the 16-bit words within each 32- or 64-bit value.
+                constexpr int order = sizeof(T) == 4 ? _MM_SHUFFLE(2, 3, 0, 1) : _MM_SHUFFLE(0, 1, 2, 3);
+                bytes = _mm_shufflehi_epi16(_mm_shufflelo_epi16(bytes, order), order);
+            }
+            std::memcpy(target + offset, &bytes, sizeof(bytes));
+#else
+            const auto bytes = vld1q_u8(source + offset);
+            vst1q_u8(target + offset, sizeof(T) == 2 ? vrev16q_u8(bytes)
+                    : sizeof(T) == 4 ? vrev32q_u8(bytes) : vrev64q_u8(bytes));
+#endif
+        }
+#endif
+        for (; i < count; ++i) copy(i);
+    }
+}
+
+inline void copy_view_chunk(std::uint8_t* output, const std::uint8_t* input,
+        std::int32_t count, std::size_t width, bool swap, bool backward) {
+    if (!swap) {
+        std::memmove(output, input, static_cast<std::size_t>(count) * width);
+        return;
+    }
+    switch (width) {
+        case 2: copy_reversed<std::uint16_t>(input, output, count, backward); break;
+        case 4: copy_reversed<std::uint32_t>(input, output, count, backward); break;
+        case 8: copy_reversed<std::uint64_t>(input, output, count, backward); break;
+    }
+}
+
+JNATIVE_NOINLINE void copy_large_view(ByteBuffer* to, ByteBuffer* from,
+        std::uint8_t* output, const std::uint8_t* input, std::int32_t count,
+        std::size_t width, bool swap, bool backward) {
+    RootFrame<2> roots;
+    roots.slot(0) = to;
+    roots.slot(1) = from;
+    LoopSafepoint safepoint(roots.heap());
+    // Rooting the views keeps both storage addresses stable across polls.
+    // The direction must also apply between chunks of overlapping views.
+    constexpr std::int32_t chunk_size = 16384;
+    for (auto remaining = count; remaining > 0;) {
+        const auto size = std::min(remaining, chunk_size);
+        const auto offset = static_cast<std::size_t>(backward ? remaining - size : count - remaining) * width;
+        copy_view_chunk(output + offset, input + offset, size, width, swap, backward);
+        remaining -= size;
+        if (remaining) safepoint.poll();
+    }
+}
+
+JNATIVE_NOINLINE void copy_buffer_elements(ByteBuffer* to, ByteBuffer* from, std::int32_t count) {
+    RootFrame<2> roots;
+    roots.slot(0) = to;
+    roots.slot(1) = from;
+    LoopSafepoint safepoint(roots.heap());
+    std::vector<std::uint64_t> copy(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        if ((i & 1023) == 0) safepoint.poll();
+        copy[i] = buffer_read(from, 0, from->element_size(), true);
+    }
+    for (int i = 0; i < count; ++i) {
+        if ((i & 1023) == 0) safepoint.poll();
+        buffer_write(to, 0, copy[i], to->element_size(), true);
     }
 }
 }
@@ -369,6 +442,7 @@ Object* buffer_copy(Object* target, Object* source) {
     int count = from->limit.get() - source_position;
     if (count < 0) raise("java/nio/BufferUnderflowException");
     if (count > to->limit.get() - target_position) raise("java/nio/BufferOverflowException");
+    if (!count) return target;
     if (from->element == to->element
             && !from->heap_array.get() && !to->heap_array.get()) {
         // Typed views have element positions. Select the storage/order once,
@@ -377,27 +451,18 @@ Object* buffer_copy(Object* target, Object* source) {
         const auto source_offset = from->offset + static_cast<std::size_t>(source_position) * width;
         const auto target_offset = to->offset + static_cast<std::size_t>(target_position) * width;
         const auto bytes = static_cast<std::size_t>(count) * width;
-        if (count) {
-            auto input = from->storage->data() + source_offset;
-            auto output = to->storage->data() + target_offset;
-            if (width == 1 || from->little_endian.get() == to->little_endian.get())
-                std::memmove(output, input, bytes);
-            else {
-                const bool backward = from->storage == to->storage && target_offset > source_offset
-                        && target_offset - source_offset < bytes;
-                switch (width) {
-                    case 2: copy_reversed<std::uint16_t>(input, output, count, backward); break;
-                    case 4: copy_reversed<std::uint32_t>(input, output, count, backward); break;
-                    case 8: copy_reversed<std::uint64_t>(input, output, count, backward); break;
-                }
-            }
-        }
+        auto input = from->storage->data() + source_offset;
+        auto output = to->storage->data() + target_offset;
+        const bool swap = width > 1 && from->little_endian.get() != to->little_endian.get();
+        const bool backward = from->storage == to->storage && target_offset > source_offset
+                && target_offset - source_offset < bytes;
+        // Up to 64 elements require no allocation, callbacks or safepoints.
+        if (count <= 64) copy_view_chunk(output, input, count, width, swap, backward);
+        else copy_large_view(to, from, output, input, count, width, swap, backward);
         from->position.set(source_position + count);
         to->position.set(target_position + count);
     } else {
-        std::vector<std::uint64_t> copy(static_cast<std::size_t>(count));
-        for (int i = 0; i < count; ++i) copy[i] = buffer_read(source, 0, from->element_size(), true);
-        for (int i = 0; i < count; ++i) buffer_write(target, 0, copy[i], to->element_size(), true);
+        copy_buffer_elements(to, from, count);
     }
     return target;
 }

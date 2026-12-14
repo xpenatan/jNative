@@ -36,6 +36,19 @@ public class NativeMaps {
         }
     }
 
+    // Different full hashes share one bucket in a capacity-16 map.
+    static final class BucketKey {
+        final int id;
+        final int code;
+        int hashes, equalities;
+        BucketKey(int id, int code) { this.id = id; this.code = code; }
+        public int hashCode() { hashes++; return code; }
+        public boolean equals(Object other) {
+            equalities++;
+            return other instanceof BucketKey && ((BucketKey) other).id == id;
+        }
+    }
+
     static HashMap<CollectingEquality, Object[]> reentrantMap;
     static final class CollectingEquality {
         final int value;
@@ -82,6 +95,7 @@ public class NativeMaps {
         boxedKeys();
         growthFactors();
         boundedPuts();
+        sharedBucket();
         boundedLookups();
         treeMaps();
         callbackCollection();
@@ -165,6 +179,37 @@ public class NativeMaps {
         require(map.put(null, one) == null && map.put(null, two) == one);
         System.gc();
         require(map.size() == 3 && map.get(first) == two && map.get(collision) == one && map.get(null) == two);
+    }
+
+    static void sharedBucket() {
+        HashMap<BucketKey, Object> map = new HashMap<>(16);
+        Object a = new Object(), b = new Object();
+        require(map.put(null, a) == null);
+        BucketKey[] keys = new BucketKey[7];
+        for (int i = 0; i < keys.length; ++i) {
+            keys[i] = new BucketKey(i, i * 16);
+            require(map.put(keys[i], a) == null && keys[i].hashes == 1);
+        }
+        // Both ends of a chain and both sides of the bounded prefix.
+        var iterator = map.entrySet().iterator();
+        for (int i = 0; i < keys.length; ++i) {
+            BucketKey key = keys[i];
+            require(map.put(key, b) == a && key.hashes == 2);
+            BucketKey equal = new BucketKey(i, key.code);
+            require(map.get(equal) == b && equal.hashes == 1);
+            require(map.put(equal, a) == b && equal.hashes == 2);
+            if (i != 0) require(equal.equalities == 2);
+        }
+        require(map.put(null, b) == a && map.get(null) == b);
+        require(map.size() == 8 && map.get(keys[0]) == a);
+        System.gc();
+        int visited = 0;
+        while (iterator.hasNext()) { iterator.next(); ++visited; }
+        require(visited == 8);
+        BucketKey miss = new BucketKey(99, 7 * 16);
+        require(map.get(miss) == null && miss.equalities == 0 && miss.hashes == 1);
+        require(map.put(miss, b) == null && miss.equalities == 0 && miss.hashes == 2);
+        require(map.get(miss) == b && map.size() == 9);
     }
 
     static void boundedLookups() {
