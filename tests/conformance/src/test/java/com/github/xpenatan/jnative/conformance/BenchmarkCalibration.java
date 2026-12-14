@@ -1,6 +1,7 @@
 package com.github.xpenatan.jnative.conformance;
 
 import java.util.Properties;
+import java.util.concurrent.TimeUnit;
 
 /** Chooses identical repeated work for every implementation, with explicit limits. */
 record BenchmarkCalibration(boolean enabled, long targetNanos, long maximumNanos,
@@ -14,8 +15,8 @@ record BenchmarkCalibration(boolean enabled, long targetNanos, long maximumNanos
     }
 
     BenchmarkCalibration {
-        if(targetNanos < 1_000_000 || maximumNanos < targetNanos || maximumNanos > 10_000_000_000L)
-            throw new IllegalArgumentException("Calibration requires 1 <= targetMillis <= maxSampleMillis <= 10000");
+        if(targetNanos < 1_000_000 || maximumNanos < targetNanos || maximumNanos > 30_000_000_000L)
+            throw new IllegalArgumentException("Calibration requires 1 <= targetMillis <= maxSampleMillis <= 30000");
         if(setupBytes < 1024 * 1024 || setupBytes > 4096L * 1024 * 1024)
             throw new IllegalArgumentException("Calibration maxSetupMiB must be between 1 and 4096");
         if(maximumAttempts < 1 || maximumAttempts > 12)
@@ -31,6 +32,12 @@ record BenchmarkCalibration(boolean enabled, long targetNanos, long maximumNanos
                 Math.multiplyExact(Long.parseLong(configuration.getProperty("calibration.maxSampleMillis", "2000")), 1_000_000),
                 Math.multiplyExact(Long.parseLong(configuration.getProperty("calibration.maxSetupMiB", "64")), 1024 * 1024),
                 Integer.parseInt(configuration.getProperty("calibration.maxAttempts", "6")));
+    }
+
+    long processTimeoutSeconds(int samples) {
+        // Every executable runs three warmups before the requested samples.
+        // Preserve the normal two-minute timeout and allow for process setup.
+        return Math.max(120, 40 + TimeUnit.NANOSECONDS.toSeconds(maximumNanos * (3 + samples)));
     }
 
     Limit limit(String suite, String operation, int size) {

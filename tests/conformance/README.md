@@ -106,7 +106,7 @@ Configure repetition with:
 | Property | Default | Purpose |
 | --- | ---: | --- |
 | `comparisonMinSampleMillis` | 100 | Target duration for the fastest implementation |
-| `comparisonMaxSampleMillis` | 2000 | Pilot budget for the slowest implementation |
+| `comparisonMaxSampleMillis` | 2000 | Pilot budget for the slowest implementation, up to 30000 ms |
 | `comparisonMaxSetupMiB` | 64 | Estimated round-scaled cold-hash input budget |
 | `comparisonCalibrate` | true | Set false to retain explicitly configured/default rounds |
 
@@ -118,6 +118,10 @@ to a new file, set a new `runName` and `calibration.enabled=false`, then use the
 `benchmarkScores -PbenchmarkConfig=<absolute-properties-path>` task. Legacy
 benchmark configuration files keep their round counts unless they opt in with
 `calibration.enabled=true`.
+
+For a case that reports `slow-implementation-limit`, the ARM64 workflow
+accepts the same budget as `max_sample_millis`. Filter to the affected cases
+before increasing it. The minimum duration and shared round count still apply.
 
 Select operations with
 `-PcomparisonCases=arithmetic:256` or

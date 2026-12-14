@@ -17,6 +17,10 @@ on:
         description: Optional earlier jNative commit for paired measurements on the same runner
         type: string
         required: false
+      max_sample_millis:
+        description: Slowest sample budget in milliseconds (up to 30000 for filtered long runs)
+        type: number
+        default: 2000
 
 permissions:
   contents: read
@@ -68,6 +72,8 @@ jobs:
             -PcomparisonCppTuning=false --max-workers=2 --console=plain --stacktrace
           echo "PRIOR_PROBE=$PWD/tests/conformance/build/compare/prior/j/b" >> "$GITHUB_ENV"
       - name: Compare jNative, GraalVM Native Image and C++ on ARM64
+        env:
+          ORG_GRADLE_PROJECT_comparisonMaxSampleMillis: ${{ inputs.max_sample_millis }}
         run: |
           bash ./gradlew :tests:conformance:compareImplementations \
             "-PcomparisonTools=$RUNNER_TEMP/comparison.properties" \

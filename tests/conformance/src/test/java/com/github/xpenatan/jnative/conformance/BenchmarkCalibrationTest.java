@@ -67,6 +67,24 @@ class BenchmarkCalibrationTest {
     }
 
     @Test
+    void longRunsKeepTheTimingFloorAndAllowForWarmups() {
+        var settings = new Properties();
+        var defaults = BenchmarkCalibration.from(settings);
+        assertEquals(2_000_000_000L, defaults.maximumNanos());
+        assertEquals(120, defaults.processTimeoutSeconds(5));
+        settings.setProperty("calibration.maxSampleMillis", "30000");
+        var extended = BenchmarkCalibration.from(settings);
+        assertEquals(defaults.targetNanos(), extended.targetNanos());
+        assertEquals(280, extended.processTimeoutSeconds(5));
+        var limit = extended.limit("allocation", "reference-array", 4096);
+        var increase = extended.next(1_000_000, 10_000_000, 1_600_000_000, limit);
+        assertEquals(12_000_000, increase.rounds());
+        assertFalse(extended.next(increase.rounds(), 120_000_000, 19_200_000_000L, limit).repeat());
+        settings.setProperty("calibration.maxSampleMillis", "30001");
+        assertThrows(IllegalArgumentException.class, () -> BenchmarkCalibration.from(settings));
+    }
+
+    @Test
     void invalidDurationsAndSettingsAreRejected() {
         assertThrows(IllegalArgumentException.class, () -> policy.next(1, 0, 1, new BenchmarkCalibration.Limit(1, "test")));
         assertThrows(IllegalArgumentException.class, () -> policy.next(1, Double.NaN, 1, new BenchmarkCalibration.Limit(1, "test")));

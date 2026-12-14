@@ -570,7 +570,8 @@ public final class BenchmarkScores {
         Process process = builder.start();
         process.getOutputStream().close();
         try {
-            if (!process.waitFor(120, TimeUnit.SECONDS)) throw new IOException("Benchmark timed out: " + prefix);
+            if (!process.waitFor(calibration.processTimeoutSeconds(SAMPLES), TimeUnit.SECONDS))
+                throw new IOException("Benchmark timed out: " + prefix);
             return new Result(process.exitValue(), Files.readString(stdout).replace("\r\n", "\n"), Files.readString(stderr));
         } finally {
             process.descendants().forEach(ProcessHandle::destroyForcibly);
