@@ -1137,12 +1137,12 @@ template<> struct PrimitiveArrayKind<double> {
     static const char* descriptor() { return "[D"; }
 };
 // The enclosing array owns this storage; consumers retain the same get/index API.
-template<class T> class ArrayElements {
-    OrdinaryField<T>* const data_;
+template<class T, class Field = OrdinaryField<T>> class ArrayElements {
+    Field* const data_;
 public:
-    explicit ArrayElements(OrdinaryField<T>* data) : data_(data) {}
-    OrdinaryField<T>* get() const { return data_; }
-    OrdinaryField<T>& operator[](std::size_t index) const { return data_[index]; }
+    explicit ArrayElements(Field* data) : data_(data) {}
+    Field* get() const { return data_; }
+    Field& operator[](std::size_t index) const { return data_[index]; }
 };
 template<class T> struct PrimitiveArray final : Array {
     using Field = OrdinaryField<T>;
@@ -1432,11 +1432,17 @@ template<class T> void confined_array_set(Object* object, std::int32_t index, T 
     ConfinedArrayView<T>(object).set(index, value);
 }
 struct ReferenceArray final : Array {
+#if defined(JNATIVE_OWNED_REFERENCE_ARRAYS) && JNATIVE_OWNED_REFERENCE_ARRAYS
+    // The compiler has excluded worker access and native entry points.
+    // GC still traces each slot while the mutator is stopped.
+    using Field = OwnedField<Object*>;
+#else
     using Field = OrdinaryField<Object*>;
+#endif
     // Dynamic descriptors share the allocation with the shell and elements.
     // Generated descriptors are literals with static storage duration.
     const char* const descriptor;
-    ArrayElements<Object*> elements;
+    ArrayElements<Object*, Field> elements;
     const std::uint32_t component_class_id;
     const bool accepts_any_reference;
     ReferenceArray(const ReferenceArray&) = delete;
@@ -1884,11 +1890,11 @@ inline Object* reference_get(Object* object, std::int32_t index) {
     return array->elements[index].get();
 }
 inline void reference_set(Object* object, std::int32_t index, Object* value);
-// Borrow only container metadata. Each read still observes the atomic reference
-// payload; a returned element needs its own root if it survives a safepoint.
+// Borrow only container metadata. A returned element needs its own root
+// if it survives a safepoint. Shared slots retain their atomic accesses.
 class ReferenceArrayView {
     Object* const object_;
-    OrdinaryField<Object*>* const elements_;
+    ReferenceArray::Field* const elements_;
     const std::uint32_t length_;
     const bool accepts_all_;
     static ReferenceArray* valid(Object* object) {
@@ -1919,7 +1925,7 @@ public:
         return elements_[static_cast<std::uint32_t>(index)].get();
     }
     // Only for stores whose runtime component compatibility is proved.
-    // The cached view borrows the same atomic slots as reference_set_exact.
+    // The cached view borrows the same slots as reference_set_exact.
     void set_exact_unchecked(std::int32_t index, Object* value) const {
         elements_[static_cast<std::uint32_t>(index)].set(value);
     }
@@ -1937,7 +1943,7 @@ public:
 void check_reference_store(ReferenceArray* array, Object* value);
 // Generated proof: exact Object[], a null value, or a compatible value in an
 // array with no narrower runtime component type. Keep null/bounds checks and
-// atomic payload stores; only the proved-unnecessary covariance check is omitted.
+// the array's original storage semantics. Omit only the covariance check.
 inline void reference_set_exact(Object* object, std::int32_t index, Object* value) {
     auto array = reference_array(object);
     array->bounds(index);

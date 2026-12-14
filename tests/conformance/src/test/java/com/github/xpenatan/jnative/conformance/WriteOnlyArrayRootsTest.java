@@ -3,6 +3,7 @@ package com.github.xpenatan.jnative.conformance;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -12,6 +13,8 @@ class WriteOnlyArrayRootsTest {
     @Test
     void reuseOnlyWhenEarlierArraysAreUnobservable(@TempDir Path temporary) throws Exception {
         var bodies = ProcessHarness.compareLoopFixture(temporary, "LocalArrayReuse");
+        assertTrue(Files.readString(temporary.resolve("out/native/jnative-sources.cmake"))
+                .contains("set(JNATIVE_OWNED_REFERENCE_ARRAYS ON)"));
         for(String name : List.of("numbers", "references", "local")) {
             assertTrue(bodies.get(name).contains("::jnative::LocalArray<"), bodies.get(name));
         }
@@ -45,6 +48,8 @@ class WriteOnlyArrayRootsTest {
     @Test
     void keepAtomicStorageForReadsFromWorkers(@TempDir Path temporary) throws Exception {
         var bodies = ProcessHarness.compareLoopFixture(temporary, "WorkerArrayRoot");
+        assertTrue(Files.readString(temporary.resolve("out/native/jnative-sources.cmake"))
+                .contains("set(JNATIVE_OWNED_REFERENCE_ARRAYS OFF)"));
         String body = bodies.get("publish");
         assertTrue(body.contains("::jnative::new_array("), body);
         assertTrue(body.contains("::shared.set("), body);

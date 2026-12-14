@@ -39,6 +39,11 @@ add_library(jnative_runtime STATIC ${JNATIVE_RUNTIME_SOURCES})
 set_target_properties(jnative_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(jnative_runtime PUBLIC "${_jn_runtime}")
 target_link_libraries(jnative_runtime PUBLIC jnative_features jnative_platform)
+# Only a closed standalone program can rule out concurrent host entry.
+# All translation units that see ReferenceArray must agree on its field type.
+if(JNATIVE_OWNED_REFERENCE_ARRAYS AND JNATIVE_OUTPUT_KIND STREQUAL "EXECUTABLE")
+    target_compile_definitions(jnative_runtime PUBLIC JNATIVE_OWNED_REFERENCE_ARRAYS=1)
+endif()
 add_library(jnative_classes OBJECT ${JNATIVE_APPLICATION_SOURCES} ${JNATIVE_NATIVE_SOURCES})
 set_target_properties(jnative_classes PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(jnative_classes PUBLIC "${JNATIVE_SOURCE_DIRECTORY}" "${CMAKE_CURRENT_SOURCE_DIR}/user")

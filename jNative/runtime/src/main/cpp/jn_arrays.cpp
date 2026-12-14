@@ -6,9 +6,9 @@ namespace {
 constexpr std::int32_t chunk_size = 1024;
 constexpr std::int32_t bounded_count = 64;
 
-// After validation, bounded loops only access atomic elements and noncollecting
+// After validation, bounded loops only access array elements and noncollecting
 // value helpers. Register roots only when the long path will introduce polling.
-template<class T> void fill_elements(OrdinaryField<T>* elements, std::int32_t from, std::int32_t to, T value) {
+template<class Field, class T> void fill_elements(Field* elements, std::int32_t from, std::int32_t to, T value) {
     for (auto i = from; i < to; ++i) elements[i].set(value);
 }
 

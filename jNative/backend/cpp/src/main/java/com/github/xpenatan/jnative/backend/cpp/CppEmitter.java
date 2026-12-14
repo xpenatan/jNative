@@ -3032,7 +3032,7 @@ public final class CppEmitter implements Opcodes {
                 ? PackedFloatCopy.match(program, method, this::verifiedArraycopy) : null;
     }
 
-    boolean singleEntryThread() {
+    public boolean singleEntryThread() {
         return ownedArrays.singleEntryThread();
     }
 

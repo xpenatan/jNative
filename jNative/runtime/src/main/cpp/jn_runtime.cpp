@@ -935,7 +935,7 @@ ReferenceArray::Field* ReferenceArray::construct_payload(ReferenceArray* shell, 
     static_assert(std::is_nothrow_default_constructible<Field>::value, "Reference initialization must not throw");
     static_assert(std::is_trivially_destructible<Field>::value, "Constructor failure must not leave nontrivial payloads");
     void* tail = reinterpret_cast<unsigned char*>(shell) + payload_offset();
-    // Field's default member initializer constructs a null atomic reference.
+    // Both field types initialize their reference to null.
     // Avoid the additional whole-array zero pass from value initialization.
     return ::new (tail) Field[static_cast<std::size_t>(count)];
 }
