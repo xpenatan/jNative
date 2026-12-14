@@ -242,8 +242,10 @@ JNATIVE_NOINLINE void hashmap_spread(Object* map, ReferenceArray* table, State f
     fields.spread.set(map, true);
 }
 
+// Replacing a value needs neither an allocation frame nor a growth check.
+// Keep those costs out of the common successful probe in hashmap_put.
 template<class State, class MakeNode, class MakeBuckets>
-inline Object* hashmap_insert(Object* receiver, Object* key, Object* value, std::int32_t code,
+JNATIVE_NOINLINE Object* hashmap_insert(Object* receiver, Object* key, Object* value, std::int32_t code,
                       HashMapBucket bucket, State fields, MakeNode make_node, MakeBuckets make_buckets) {
     RootFrame<2> roots;
     FrameRoot<> map(roots.slot(0), receiver);
@@ -293,7 +295,7 @@ JNATIVE_NOINLINE Object* hashmap_put_slow(Object* receiver, Object* key, Object*
 
 template<class Hash, class Equals, class MakeNode, class MakeBuckets, class HashCode,
          class ObjectEquals, class... Fields>
-Object* hashmap_put(Object* receiver, Object* key, Object* value, Hash hash, Equals equals,
+JNATIVE_FORCEINLINE Object* hashmap_put(Object* receiver, Object* key, Object* value, Hash hash, Equals equals,
         MakeNode make_node, MakeBuckets make_buckets, HashCode hash_code,
         ObjectEquals object_equals, Fields... accessors) {
     auto fields = HashMapState<Fields...>{accessors...};

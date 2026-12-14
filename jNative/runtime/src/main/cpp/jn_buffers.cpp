@@ -363,6 +363,27 @@ template<class T> void copy_reversed(const std::uint8_t* source, std::uint8_t* t
         // Load the whole block before storing, including when the destination
         // precedes the source by less than one element. Leave the tail scalar.
         constexpr std::int32_t lanes = 16 / sizeof(T);
+#if defined(__ARM_NEON)
+        const auto reverse = [](uint8x16_t bytes) {
+            return sizeof(T) == 2 ? vrev16q_u8(bytes)
+                 : sizeof(T) == 4 ? vrev32q_u8(bytes) : vrev64q_u8(bytes);
+        };
+#if defined(__aarch64__)
+        // Independent reversals can overlap. Load all 64 bytes before
+        // writing, including for overlapping slices with a one-byte gap.
+        for (; i <= count - 4 * lanes; i += 4 * lanes) {
+            const auto offset = static_cast<std::size_t>(i) * sizeof(T);
+            const auto a = vld1q_u8(source + offset);
+            const auto b = vld1q_u8(source + offset + 16);
+            const auto c = vld1q_u8(source + offset + 32);
+            const auto d = vld1q_u8(source + offset + 48);
+            vst1q_u8(target + offset, reverse(a));
+            vst1q_u8(target + offset + 16, reverse(b));
+            vst1q_u8(target + offset + 32, reverse(c));
+            vst1q_u8(target + offset + 48, reverse(d));
+        }
+#endif
+#endif
         for (; i <= count - lanes; i += lanes) {
             const auto offset = static_cast<std::size_t>(i) * sizeof(T);
 #if defined(__x86_64__) || defined(_M_X64)
@@ -376,9 +397,7 @@ template<class T> void copy_reversed(const std::uint8_t* source, std::uint8_t* t
             }
             std::memcpy(target + offset, &bytes, sizeof(bytes));
 #else
-            const auto bytes = vld1q_u8(source + offset);
-            vst1q_u8(target + offset, sizeof(T) == 2 ? vrev16q_u8(bytes)
-                    : sizeof(T) == 4 ? vrev32q_u8(bytes) : vrev64q_u8(bytes));
+            vst1q_u8(target + offset, reverse(vld1q_u8(source + offset)));
 #endif
         }
 #endif
