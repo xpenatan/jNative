@@ -1203,20 +1203,35 @@ bool string_equals(Object* object, Object* other) {
     return true;
 }
 namespace {
+// Keep the wider accumulator off the short-string path. Seeding the last
+// lane carries the previous chunk's hash through each block modulo 2^32.
+JNATIVE_NOINLINE std::uint32_t hash_blocks(const char16_t* text, std::size_t count, std::uint32_t hash) {
+    constexpr std::uint32_t pow16 = 1353309697u; // 31^16
+    constexpr std::uint32_t pow8 = 2487512833u;  // 31^8
+    constexpr std::uint32_t pow4 = 923521u;      // 31^4
+    std::uint32_t lanes[16]{};
+    lanes[15] = hash;
+    for (std::size_t i = 0; i < count; i += 16)
+        for (unsigned j = 0; j < 16; ++j)
+            lanes[j] = lanes[j] * pow16 + text[i + j];
+    for (unsigned j = 0; j < 8; ++j) lanes[j] = lanes[j] * pow8 + lanes[j + 8];
+    for (unsigned j = 0; j < 4; ++j) lanes[j] = lanes[j] * pow4 + lanes[j + 4];
+    return lanes[0] * 29791u + lanes[1] * 961u + lanes[2] * 31u + lanes[3];
+}
 std::uint32_t hash_characters(const char16_t* text, std::size_t size, std::uint32_t hash) {
     std::size_t i = 0;
-    if (size >= 32) {
-        // Independent lanes permit vectorization and avoid a multiply dependency
-        // per character. The scale carries a prior chunk's hash across all lanes.
-        std::uint32_t a = 0, b = 0, c = 0, d = 0, scale = 1;
+    if (size >= 64) {
+        i = size / 16 * 16;
+        hash = hash_blocks(text, i, hash);
+    } else if (size >= 32) {
+        std::uint32_t a = 0, b = 0, c = 0, d = hash;
         for (; i + 4 <= size; i += 4) {
             a = a * UINT32_C(923521) + static_cast<std::uint32_t>(text[i]);
             b = b * UINT32_C(923521) + static_cast<std::uint32_t>(text[i + 1]);
             c = c * UINT32_C(923521) + static_cast<std::uint32_t>(text[i + 2]);
             d = d * UINT32_C(923521) + static_cast<std::uint32_t>(text[i + 3]);
-            scale *= UINT32_C(923521);
         }
-        hash = hash * scale + a * UINT32_C(29791) + b * UINT32_C(961) + c * UINT32_C(31) + d;
+        hash = a * UINT32_C(29791) + b * UINT32_C(961) + c * UINT32_C(31) + d;
     }
     // Expand four recurrence steps in unsigned arithmetic. Independent character
     // products shorten the dependency chain without changing Java int overflow.

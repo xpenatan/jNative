@@ -34,7 +34,8 @@ public class StringSearchKernels {
     }
 
     public static void main(String[] args) throws Exception {
-        for (int length : new int[]{0, 1, 2, 3, 4, 5, 15, 16, 17, 31, 32, 33, 255, 256, 257, 1023, 1024, 1025, 4097}) {
+        for (int length : new int[]{0, 1, 2, 3, 4, 5, 15, 16, 17, 31, 32, 33, 63, 64, 65, 79, 80, 81,
+                255, 256, 257, 1023, 1024, 1025, 1087, 1088, 1089, 4097}) {
             String prefix = "a".repeat(length);
             check(prefix + "b" + prefix + "b", prefix + "b");
             check(prefix + "b", "a".repeat(Math.max(0, length / 8)) + "b");

@@ -105,11 +105,11 @@ jobs:
         include:
           # Isolate long chains of native child processes on separate hosts.
           # The two groups together select the same tests as platformTest.
-          - name: Windows runtime
-            runner: windows-2022
+          - name: Windows 2025 runtime
+            runner: windows-2025
             gradle: .\gradlew.bat
             tasks: checkLibrary :tests:conformance:platformTest -PplatformTestGroup=runtime
-          - name: Windows compiler
+          - name: Windows 2022 compiler
             runner: windows-2022
             gradle: .\gradlew.bat
             tasks: :tests:conformance:platformTest -PplatformTestGroup=compiler
