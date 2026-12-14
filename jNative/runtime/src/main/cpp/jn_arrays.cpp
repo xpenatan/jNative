@@ -69,6 +69,21 @@ template<class T, class Input, class Output> void copy_primitive_chunks_storage(
 
 template<class T> void copy_primitive_chunks(Object* source, std::int32_t from,
         Object* target, std::int32_t to, std::int32_t count, bool backward) {
+    // The caller checked the entire span. A single private chunk has
+    // just the entry poll and no Java calls or intervening collection.
+    if (count <= chunk_size && borrowed_confined_array<T>(source) && borrowed_confined_array<T>(target)) {
+        auto& heap = managed_heap();
+        if (heap.collection_pending()) poll_with_roots(heap, source, target);
+        auto input = static_cast<ConfinedPrimitiveArray<T>*>(source)->elements.get() + from;
+        auto output = static_cast<ConfinedPrimitiveArray<T>*>(target)->elements.get() + to;
+        const auto bytes = static_cast<std::size_t>(count) * sizeof(T);
+        if (source == target) std::memmove(output, input, bytes);
+        else std::memcpy(output, input, bytes);
+        return;
+    }
+    RootFrame<2> roots;
+    roots.slot(0) = source;
+    roots.slot(1) = target;
     if (borrowed_confined_array<T>(source)) {
         auto input = static_cast<ConfinedPrimitiveArray<T>*>(source)->elements.get() + from;
         if (borrowed_confined_array<T>(target))
@@ -178,8 +193,6 @@ void array_copy_cooperative(Object* source, std::int32_t from, Object* target, s
         array_copy(source, from, target, to, count);
         return;
     }
-    LocalRoot<> source_root(source);
-    LocalRoot<> target_root(target);
     const auto source_kind = java_array_kind(require_non_null(source)->array_kind);
     const auto target_kind = java_array_kind(require_non_null(target)->array_kind);
     if (!source_kind || source_kind != target_kind) raise("java/lang/ArrayStoreException");
@@ -200,6 +213,8 @@ void array_copy_cooperative(Object* source, std::int32_t from, Object* target, s
         case 'F': return copy_primitive_chunks<float>(source, from, target, to, count, backward);
         case 'D': return copy_primitive_chunks<double>(source, from, target, to, count, backward);
     }
+    LocalRoot<> source_root(source);
+    LocalRoot<> target_root(target);
     LoopSafepoint safepoint;
     for (std::int32_t remaining = count; remaining > 0;) {
         const auto size = std::min(chunk_size, remaining);

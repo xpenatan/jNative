@@ -86,9 +86,13 @@ record InliningPlan(Set<MethodId> sharedBodies, Set<MethodId> implementations) {
         for(var method : program.methods().values()) {
             MethodId id = method.id();
             var body = readable.get(id);
-            if(body == null || body.source() == null || !body.segmentedRoots()
+            if(body == null || body.source() == null) continue;
+            // Keep the cold initialization branch and its root publication in
+            // the implementation. Only copy short guards called from loops.
+            boolean warmLoop = body.smallWarmEntry() && calls.getOrDefault(id, 0) >= LOOP_CALL_WEIGHT;
+            if(!warmLoop && (!body.segmentedRoots() || bounded.test(id))
                     || body.source().length() > MAX_IMPLEMENTATION_CHARACTERS
-                    || initializedEntries.contains(id) || bounded.test(id)
+                    || initializedEntries.contains(id)
                     || !calls.containsKey(id) || id.name().startsWith("<") || method.nativeSymbol() != null
                     || (method.bytecode().access & (ACC_NATIVE | ACC_ABSTRACT | ACC_SYNCHRONIZED)) != 0
                     || (program.classes().get(id.owner()).access & ACC_INTERFACE) != 0

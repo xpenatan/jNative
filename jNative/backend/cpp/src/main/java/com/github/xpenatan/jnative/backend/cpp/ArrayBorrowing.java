@@ -66,9 +66,16 @@ final class ArrayBorrowing {
     }
 
     boolean confinedRoot(FieldInsnNode field) {
-        if(opaqueNativeAccess || field.getOpcode() != PUTSTATIC
-                || observedSlots.contains(new StaticSlot(field.name, field.desc))) return false;
+        if(field.getOpcode() != PUTSTATIC || externallyObservable(field.name, field.desc)) return false;
         return localRoots.computeIfAbsent(field, this::safePublication);
+    }
+
+    boolean externallyObservable(String name, String descriptor) {
+        return opaqueNativeAccess || observedSlots.contains(new StaticSlot(name, descriptor));
+    }
+
+    boolean writeOnlyRoot(FieldInsnNode field) {
+        return !readers.containsKey(new StaticSlot(field.name, field.desc)) && confinedRoot(field);
     }
 
     private boolean safePublication(FieldInsnNode field) {
@@ -227,6 +234,10 @@ final class ArrayBorrowing {
             int opcode = instruction.getOpcode();
             if(root == null && opcode == CHECKCAST && value instanceof BorrowValue borrowed)
                 return new BorrowValue(result.getType(), borrowed.origins);
+            // Publishing a parameter to a proven unread slot cannot expose
+            // its elements. Still emit the original (possibly volatile) store.
+            if(root == null && value instanceof BorrowValue && instruction instanceof FieldInsnNode field
+                    && writeOnlyRoot(field)) return result;
             if(opcode != ARRAYLENGTH && opcode != IFNULL && opcode != IFNONNULL) escape(value);
             return result;
         }

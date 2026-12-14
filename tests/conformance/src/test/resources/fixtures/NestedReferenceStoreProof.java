@@ -49,6 +49,30 @@ public class NestedReferenceStoreProof {
             for(int i = 0; i < source.length; i++) target[i] = source[i];
     }
 
+    static void checkedLoop(Object[] source, Object[] target) {
+        for(int pass = 0; pass < 3; pass++)
+            for(int i = 0; i < source.length; i++) target[i] = source[i];
+    }
+
+    static void checkedStores() {
+        Object[] source = {new Leaf(), new Base()};
+        Object[] plain = new Object[2];
+        checkedLoop(source, plain);
+        if(plain[1] != source[1]) throw new AssertionError();
+        Object[] narrow = new Leaf[2];
+        try {
+            checkedLoop(source, narrow);
+            throw new AssertionError();
+        } catch(ArrayStoreException expected) {
+            if(narrow[0] != source[0] || narrow[1] != null) throw new AssertionError();
+        }
+        checkedLoop(new Object[0], null);
+        try {
+            checkedLoop(source, new Leaf[1]);
+            throw new AssertionError();
+        } catch(ArrayIndexOutOfBoundsException expected) { }
+    }
+
     static float replaceAndRead(NestedReferenceStoreProof holder, float[] row, int count) {
         float sum = 0;
         for(int i = 0; i < count; i++) {
@@ -97,6 +121,7 @@ public class NestedReferenceStoreProof {
     }
 
     static void primitives() {
+        checkedStores();
         boolean[][] z = new boolean[1][]; boolean[] zv = {true}; z[0] = zv;
         byte[][] b = new byte[1][]; byte[] bv = {1}; b[0] = bv;
         char[][] c = new char[1][]; char[] cv = {'a'}; c[0] = cv;

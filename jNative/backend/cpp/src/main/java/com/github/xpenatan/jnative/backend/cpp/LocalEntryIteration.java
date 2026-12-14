@@ -54,8 +54,20 @@ final class LocalEntryIteration {
             String name = CppNames.unique("entry_cursor", usedNames);
             declarations.add("::jnative::LocalEntryCursor<" + names.className(MAP) + ", "
                     + names.className(NODE) + "> " + name + ";");
-            operations.put(factory, name + ".start(static_cast<" + names.className(VIEW)
-                    + "*>(%s)->" + names.field(VIEW, owner.name, owner.desc) + ".get())");
+            if(i > 0 && !starts.contains(i) && code.get(i - 1) instanceof MethodInsnNode view
+                    && view.name.equals("entrySet") && view.desc.equals("()Ljava/util/Set;")
+                    && new Program.MethodId(MAP, view.name, view.desc).equals(backend.directTarget(view))
+                    && backend.emptyInitialization(VIEW)
+                    && !backend.externallyObservableField("entriesView", "Ljava/util/Set;")) {
+                // The standard entrySet() only caches a view of this map.
+                // Its immediate iterator consumes the owner and cannot
+                // expose that view. Keep the original receiver null check.
+                operations.put(view, "%s");
+                operations.put(factory, name + ".start(%s)");
+            } else {
+                operations.put(factory, name + ".start(static_cast<" + names.className(VIEW)
+                        + "*>(%s)->" + names.field(VIEW, owner.name, owner.desc) + ".get())");
+            }
             for(int j = 0; j < code.size(); j++) {
                 if(code.get(j) instanceof VarInsnNode read && read.var == store.var && read != store) {
                     var call = (MethodInsnNode)code.get(j + 1);

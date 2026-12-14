@@ -4,16 +4,34 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class WriteOnlyArrayRootsTest {
+    @Test
+    void reuseOnlyWhenEarlierArraysAreUnobservable(@TempDir Path temporary) throws Exception {
+        var bodies = ProcessHarness.compareLoopFixture(temporary, "LocalArrayReuse");
+        for(String name : List.of("numbers", "references", "local")) {
+            assertTrue(bodies.get(name).contains("::jnative::LocalArray<"), bodies.get(name));
+        }
+        assertTrue(bodies.get("numbers").contains("::sink.set("));
+        assertTrue(bodies.get("references").contains("::sink.set("));
+        assertTrue(bodies.get("local").contains("LocalArray<-1>"));
+        for(String name : List.of("alias", "observed", "published", "identity", "callback", "merged", "varying")) {
+            assertFalse(bodies.get(name).contains("::jnative::LocalArray<"), bodies.get(name));
+        }
+    }
+
     @Test
     void keepPublicationAcrossInheritedReadsAndRejectEscapingAliases(@TempDir Path temporary) throws Exception {
         var bodies = ProcessHarness.compareLoopFixture(temporary, "WriteOnlyArrayRoots");
         String publish = bodies.get("publish");
         assertTrue(publish.contains("::jnative::new_confined_array<std::int32_t>"), publish);
         assertTrue(publish.contains("::sink.set("), publish);
+        assertTrue(bodies.get("copied").contains("::jnative::new_confined_array<std::int32_t>"), bodies.get("copied"));
+        assertTrue(bodies.get("transfer").contains("::sink.set("), bodies.get("transfer"));
+        assertTrue(bodies.get("visible").contains("::jnative::new_array("), bodies.get("visible"));
         String inherited = bodies.get("observe");
         assertTrue(inherited.contains("::observed.get(") && inherited.contains("::observed.set("), inherited);
         assertTrue(inherited.contains("::jnative::new_confined_array<std::int32_t>"), inherited);

@@ -1470,6 +1470,51 @@ private:
     static char* construct_descriptor(ReferenceArray* shell, std::int32_t count, const char* type, std::size_t size);
     static Field* construct_payload(ReferenceArray* shell, std::int32_t count);
 };
+
+// One compiler-proven allocation site and type per activation. Neither a
+// Java alias nor an identity-sensitive operation can observe the old array.
+// Keep a managed root so that reference elements are traced across calls.
+template<std::int32_t... Slots> class LocalArray {
+    RootFrame<1> root_;
+    static constexpr std::size_t max_bytes = 64 * 1024;
+
+    static void reset(ReferenceArray::Field& entry) { entry.set(nullptr); }
+    template<class T> static void reset(T& entry) { entry = T{}; }
+
+    template<class A> static void clear(A* array, std::int32_t slot) {
+        auto index = slot < 0 ? array->length + slot : slot;
+        // A conditional store may never have executed for this length.
+        if (index < 0 || index >= array->length) return;
+        reset(array->elements[index]);
+    }
+
+    template<class A> A* previous(std::int32_t length) {
+        auto array = static_cast<A*>(root_.slot(0));
+        if (array && array->length == length) {
+            root_.heap().poll_if_requested();
+            for (auto slot : std::initializer_list<std::int32_t>{Slots...}) clear(array, slot);
+            return array;
+        }
+        root_.slot(0) = nullptr;
+        return nullptr;
+    }
+public:
+    template<class T> Object* primitive(const char* descriptor, std::int32_t length) {
+        using Storage = ConfinedPrimitiveArray<T>;
+        if (auto array = previous<Storage>(length)) return array;
+        auto array = Storage::create(length, descriptor);
+        if (static_cast<std::size_t>(length) <= max_bytes / sizeof(T)) root_.slot(0) = array;
+        return array;
+    }
+
+    template<std::size_t N> Object* references(std::int32_t length, const char (&type)[N], std::uint32_t component_id) {
+        if (auto array = previous<ReferenceArray>(length)) return array;
+        auto array = ReferenceArray::create_literal(length, type, component_id);
+        if (static_cast<std::size_t>(length) <= max_bytes / sizeof(ReferenceArray::Field)) root_.slot(0) = array;
+        return array;
+    }
+};
+
 Object* new_array(const char* descriptor, std::int32_t length);
 Object* multi_array(const char* descriptor, const std::vector<std::int32_t>& dimensions, std::size_t depth = 0);
 [[noreturn]] JNATIVE_NOINLINE void invalid_array_operation(const char* message);
@@ -1479,9 +1524,11 @@ inline std::int32_t array_length(Object* object) {
 }
 void array_copy(Object* source, std::int32_t source_offset, Object* target, std::int32_t target_offset, std::int32_t count);
 namespace detail {
+template<class T, std::int32_t FixedCount>
+JNATIVE_FORCEINLINE void copy_to_confined(OrdinaryField<T>* input, T* output, std::int32_t count);
 // Ranges and Java kinds are validated by the caller. At least one payload is
 // confined; mixed representations cannot alias. Select storage outside the loop.
-template<class T, std::int32_t FixedCount = -1> inline void copy_confined_primitive(Array* source, std::int32_t from,
+template<class T, std::int32_t FixedCount = -1> JNATIVE_FORCEINLINE void copy_confined_primitive(Array* source, std::int32_t from,
         Array* target, std::int32_t to, std::int32_t count) {
     if (!count) return;
     if (source->array_kind == ConfinedPrimitiveArray<T>::kind) {
@@ -1501,7 +1548,7 @@ template<class T, std::int32_t FixedCount = -1> inline void copy_confined_primit
     } else {
         auto input = static_cast<PrimitiveArray<T>*>(source)->data() + from;
         auto output = static_cast<ConfinedPrimitiveArray<T>*>(target)->elements.get() + to;
-        for (std::int32_t i = 0; i < count; ++i) output[i] = input[i].get();
+        copy_to_confined<T, FixedCount>(input, output, count);
     }
 }
 template<class T, std::int32_t FixedCount> JNATIVE_FORCEINLINE bool primitive_array_copy_storage_impl(Object* source, std::int32_t from,
@@ -1563,6 +1610,17 @@ template<class T, std::int32_t Count> struct PrimitiveArrayCopyExpansion {
     }
 };
 
+// A confined destination cannot overlap a shared source. Retain one
+// relaxed atomic load per element, including for a fixed-width row.
+template<class T, std::int32_t FixedCount>
+JNATIVE_FORCEINLINE void copy_to_confined(OrdinaryField<T>* input, T* output, std::int32_t count) {
+    if (FixedCount > 0) {
+        using Indices = typename MakePrimitiveArrayCopyIndices<(FixedCount > 0 ? FixedCount : 0)>::type;
+        PrimitiveArrayCopyExpansion<T, FixedCount>::forward(input, output, Indices{});
+    } else {
+        for (std::int32_t i = 0; i < count; ++i) output[i] = input[i].get();
+    }
+}
 }
 // Generated callers prove 0 <= count <= 64 and retain both array roots.
 // Preserve array_copy's null, kind, bounds, overlap and atomic access semantics.
@@ -1616,11 +1674,16 @@ template<class T, std::int32_t Count, std::int32_t From> JNATIVE_FORCEINLINE voi
         const auto kind = source->array_kind;
         constexpr auto ordinary = PrimitiveArrayKind<T>::value;
         constexpr auto confined = ConfinedPrimitiveArray<T>::kind;
-        if ((kind == ordinary || kind == confined) && target->array_kind == kind
+        const bool private_output = target->array_kind == confined && ordinary != 'B' && ordinary != 'Z';
+        if ((kind == ordinary || kind == confined) && (target->array_kind == kind || private_output)
                 && source_end <= static_cast<Array*>(source)->length
                 && target_end <= static_cast<std::uint32_t>(static_cast<Array*>(target)->length)
                 && (to >= source_end || target_end <= From || source != target)) {
-            if (kind == ordinary) {
+            if (kind == ordinary && private_output) {
+                auto input = static_cast<PrimitiveArray<T>*>(source)->data() + From;
+                auto output = static_cast<ConfinedPrimitiveArray<T>*>(target)->elements.get() + to;
+                detail::copy_to_confined<T, Count>(input, output, Count);
+            } else if (kind == ordinary) {
                 using Indices = typename detail::MakePrimitiveArrayCopyIndices<Count>::type;
                 auto input = static_cast<PrimitiveArray<T>*>(source)->data() + From;
                 auto output = static_cast<PrimitiveArray<T>*>(target)->data() + to;
@@ -1820,18 +1883,21 @@ inline Object* reference_get(Object* object, std::int32_t index) {
     array->bounds(index);
     return array->elements[index].get();
 }
+inline void reference_set(Object* object, std::int32_t index, Object* value);
 // Borrow only container metadata. Each read still observes the atomic reference
 // payload; a returned element needs its own root if it survives a safepoint.
 class ReferenceArrayView {
     Object* const object_;
     OrdinaryField<Object*>* const elements_;
     const std::uint32_t length_;
+    const bool accepts_all_;
     static ReferenceArray* valid(Object* object) {
         return object && object->array_kind == 'L' ? static_cast<ReferenceArray*>(object) : nullptr;
     }
     ReferenceArrayView(Object* object, ReferenceArray* array)
         : object_(object), elements_(array ? array->elements.get() : nullptr),
-          length_(array ? static_cast<std::uint32_t>(array->length) : 0) {}
+          length_(array ? static_cast<std::uint32_t>(array->length) : 0),
+          accepts_all_(array && array->accepts_any_reference) {}
     [[noreturn]] static void fail(Object* object) {
         reference_array(object);
         raise("java/lang/ArrayIndexOutOfBoundsException");
@@ -1861,6 +1927,12 @@ public:
         if (static_cast<std::uint32_t>(index) >= length_) fail(object_);
         set_exact_unchecked(index, value);
     }
+    void set_checked(std::int32_t index, Object* value) const {
+        // A declared Object[] may still be a narrower array at runtime.
+        if (accepts_all_) set_exact(index, value);
+        else reference_set(object_, index, value);
+    }
+    bool accepts_all() const { return accepts_all_; }
 };
 void check_reference_store(ReferenceArray* array, Object* value);
 // Generated proof: exact Object[], a null value, or a compatible value in an
@@ -1910,7 +1982,14 @@ String* string_trim(Object* value);
 void string_from_chars(Object* string, Object* characters);
 void string_from_chars(Object* string, Object* characters, std::int32_t offset, std::int32_t count);
 void initialize_runtime();
-std::int32_t identity_hash(Object* object);
+JNATIVE_FORCEINLINE std::int32_t identity_hash(Object* object) {
+    if (!object) return 0;
+    // The collector never moves objects. Fold the high product bits back
+    // into the aligned low bits so power-of-two tables use every bucket.
+    const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(object));
+    const auto mixed = address * UINT64_C(0xff51afd7ed558ccd);
+    return signed32(static_cast<std::uint32_t>(mixed ^ (mixed >> 32)));
+}
 bool try_object_hash(std::int32_t* result, Object* object) noexcept;
 Object* object_string(Object* object);
 bool object_equals(Object* object, Object* other);

@@ -146,7 +146,7 @@ class FinalReceiverArrayViewsTest {
         assertTrue(kernel.contains("require_non_null(s.get())"), kernel); // checked fallback
     }
 
-    @Test void excludesReassignmentPublicationInitializationAndReferenceStores() throws Exception {
+    @Test void excludesUnstableFieldsAndKeepsCovariantStoresChecked() throws Exception {
         String cpp = emit(fixture());
         for(String name : List.of("reassign", "escaping", "reentrant", "publishingSuper", "delegating"))
             assertFalse(body(cpp,name).contains("input_elements("), body(cpp,name));
@@ -157,8 +157,10 @@ class FinalReceiverArrayViewsTest {
         assertFalse(body(cpp,"divergentMask").contains("TABLE_elements.get_unchecked("));
         assertTrue(body(cpp,"inherited").contains("input_elements.get_unchecked("));
         String stores = body(cpp,"stores");
-        assertTrue(stores.contains("::jnative::reference_set("), stores);
-        assertFalse(stores.contains("ReferenceArrayView values_elements"), stores);
+        assertTrue(stores.contains("ReferenceArrayView values_elements"), stores);
+        assertTrue(stores.contains("values_elements.set_checked("), stores);
+        assertFalse(stores.contains("values_elements.set_exact"), stores);
+        assertFalse(stores.contains("reference_set_exact("), stores);
     }
 
     @Test void excludesReflectionAndWritesOutsideConstructor() throws Exception {

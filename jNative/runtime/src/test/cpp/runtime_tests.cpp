@@ -1399,6 +1399,17 @@ void bounded_hash_attempts() {
     require(identity_hash(nullptr) == 0, "Null identity hash differed");
     Heap::instance().collect();
     require(identity_hash(object.get()) == result, "Identity hash changed after collection");
+    // A pointer cast by itself would put all these aligned objects into
+    // very few buckets. Check distribution without pinning a hash value.
+    Object neighbors[256];
+    bool used[256]{};
+    unsigned distinct = 0;
+    for (auto& neighbor : neighbors) {
+        auto slot = static_cast<std::uint32_t>(identity_hash(&neighbor)) & 255u;
+        if (!used[slot]) ++distinct;
+        used[slot] = true;
+    }
+    require(distinct > 64, "Identity hash clustered adjacent objects");
     const auto expected = string_hash(text.get());
     require(try_object_hash(&result, text.get()) && result == expected, "Cached hash attempt differed");
     require(!try_object_hash(&result, zero.get()) && result == expected, "Zero hash attempt scanned uncached input");

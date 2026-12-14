@@ -27,9 +27,9 @@ import java.util.function.Predicate;
 final class ReadableMethodEmitter {
     record Result(String source, String reason, MethodEffects.Summary cooperativeWork,
                   boolean protectsArguments, boolean protectsEntryArguments,
-                  boolean protectsTerminalArguments, boolean segmentedRoots) {
+                  boolean protectsTerminalArguments, boolean segmentedRoots, boolean smallWarmEntry) {
         Result(String source, String reason) {
-            this(source, reason, null, false, false, false, false);
+            this(source, reason, null, false, false, false, false, false);
         }
     }
 
@@ -41,7 +41,10 @@ final class ReadableMethodEmitter {
     private final Program.Method method;
     private final List<AbstractInsnNode> instructions = new ArrayList<>();
     private final List<String> entryCursors = new ArrayList<>();
+    private final Map<AbstractInsnNode, String> loopArrays = new LinkedHashMap<>();
+    private final List<String> loopArrayDeclarations = new ArrayList<>();
     private final Map<MethodInsnNode, String> entryOperations = new IdentityHashMap<>();
+    private final Map<AbstractInsnNode, Expr> checkedReferenceStores = new IdentityHashMap<>();
     private final Map<AbstractInsnNode, Integer> positions = new IdentityHashMap<>();
     private final Map<Integer, Integer> lines = new HashMap<>();
     private final List<Block> blocks = new ArrayList<>();
@@ -206,6 +209,18 @@ final class ReadableMethodEmitter {
             if(method.nativeSymbol() != null) fail("native import adapter");
             prepare();
             planScalarArrays();
+            if(!request.stackTraces().javaFrames()) {
+                var reusable = backend.reusableArrays(method, instructions, positions);
+                for(var site : instructions) {
+                    if(!reusable.containsKey(site) || scalarArrays.containsKey(site)) continue;
+                    if(site.getOpcode() == NEWARRAY && !confinedArrays.contains(site)) continue;
+                    String name = CppNames.unique("loop_array", usedNames);
+                    loopArrays.put(site, name);
+                    var slots = reusable.get(site).stream().map(String::valueOf).toList();
+                    loopArrayDeclarations.add("::jnative::LocalArray<" + String.join(", ", slots) + "> " + name + ";");
+                    if(loopArrays.size() == 8) break;
+                }
+            }
             for(Block current : blocks) lower(current);
             connectValues();
             simplify();
@@ -316,6 +331,7 @@ final class ReadableMethodEmitter {
                 out.append("    if (").append(packedCopy.guard(arguments)).append(") return;\n");
             }
             for(String cursor : entryCursors) out.append("    ").append(cursor).append('\n');
+            for(String array : loopArrayDeclarations) out.append("    ").append(array).append('\n');
             int rootFramePosition = out.length();
             Writer writer = new Writer(out);
             if(rootedReferences && (method.bytecode().access & ACC_STATIC) == 0)
@@ -526,7 +542,7 @@ final class ReadableMethodEmitter {
                         splitExceptionRegions, initializedEntry, terminalWarmEntry, boundedWarmEntry).emit();
                 if(fast.source() == null)
                     return new Result(out.toString(), null, cooperativeWork, protectsArguments,
-                            protectsEntryArguments, protectsTerminalArguments, true);
+                            protectsEntryArguments, protectsTerminalArguments, true, false);
                 // Whole-method returning work and terminal-prefix work remain distinct proofs.
                 Set<String> initialized = new TreeSet<>(boundedWarmEntry
                         ? backend.initializationDependencies(method.id()) : delegationInitializers);
@@ -545,7 +561,8 @@ final class ReadableMethodEmitter {
             }
             return new Result(out.toString(), null, cooperativeWork, protectsArguments,
                     protectsEntryArguments, protectsTerminalArguments,
-                    lazyRoots || scopedRejoiningRoots || scopedColdRoots);
+                    lazyRoots || scopedRejoiningRoots || scopedColdRoots,
+                    boundedWarmEntry && instructions.size() <= 32);
         } catch(Unstructured exception) {
             if(!splitExceptionRegions
                     && !method.bytecode().tryCatchBlocks.isEmpty()
@@ -1613,7 +1630,9 @@ final class ReadableMethodEmitter {
                                 List.of(pop()),
                                 v ->
                                         (confinedArrays.contains(instruction)
-                                                ? "::jnative::new_confined_array<"
+                                                ? (loopArrays.containsKey(instruction)
+                                                        ? loopArrays.get(instruction) + ".primitive<"
+                                                        : "::jnative::new_confined_array<")
                                                 + storage
                                                 + ">("
                                                 : "::jnative::new_array(")
@@ -1822,6 +1841,10 @@ final class ReadableMethodEmitter {
         if(put && (isStatic || receiver.receiver)) expression.afterArguments = true;
         if(!put) expression.confinedArray = confinedArrays.contains(field);
         if(!put) expression.ordinaryArray = ordinaryArrays.contains(field);
+        if(!put && isStatic && knownInitializers.contains(owner)
+                && field.desc.length() == 2 && field.desc.startsWith("[")
+                && "CSIJFD".indexOf(field.desc.charAt(1)) >= 0)
+            expression.tableLength = initializedTableLength(new FieldId(owner, field.name, field.desc));
         if(finalInstance || finalStatic) {
             expression.invariantArray = invariantSource;
             expression.invariantArrayName = name;
@@ -1842,6 +1865,52 @@ final class ReadableMethodEmitter {
             push(Type.getType(field.desc), name + "_value", expression);
             if(reusable != null) fieldReads.put(reusable, stack.getLast());
         }
+    }
+
+    // Only initialized entries have passed the acquire guard. During
+    // recursive initialization the ordinary entry still has to check null.
+    private int initializedTableLength(FieldId field) {
+        var initializer = program.methods().get(new MethodId(field.owner(), "<clinit>", "()V"));
+        if(initializer == null || !initializer.bytecode().tryCatchBlocks.isEmpty()) return 0;
+        int count = 0;
+        int length = 0;
+        AbstractInsnNode allocation = null;
+        for(var op : initializer.bytecode().instructions) {
+            if(op.getOpcode() < 0) continue;
+            ++count;
+            if(count == 1) {
+                if(op instanceof IntInsnNode push && (op.getOpcode() == BIPUSH || op.getOpcode() == SIPUSH))
+                    length = push.operand;
+                else if(op instanceof LdcInsnNode push && push.cst instanceof Integer size) length = size;
+                else if(op.getOpcode() >= ICONST_1 && op.getOpcode() <= ICONST_5)
+                    length = op.getOpcode() - ICONST_0;
+                if(length <= 0) return 0;
+            }
+            if(count == 2) {
+                if(op.getOpcode() != NEWARRAY) return 0;
+                allocation = op;
+            }
+            boolean assignment = op instanceof FieldInsnNode write && op.getOpcode() == PUTSTATIC
+                    && sameStaticArray(field, write.owner, write.name, write.desc);
+            if(assignment != (count == 3)) return 0;
+        }
+        if(count < 3 || !invariantStaticArrays.computeIfAbsent(field, this::stableStaticArray)
+                || !backend.confinedArrayFacts(initializer).origins().containsKey(allocation)) return 0;
+        return length;
+    }
+
+    private static boolean maskedTableRead(Value array, Value index) {
+        var source = array.canonical().expression;
+        var offset = index.canonical().expression;
+        if(source == null || source.tableLength <= 0 || offset == null || offset.integerOperation != IAND)
+            return false;
+        for(var operand : offset.values) {
+            var expression = operand.canonical().expression;
+            if(expression != null && expression.integerConstant != null
+                    && expression.integerConstant >= 0 && expression.integerConstant < source.tableLength)
+                return true;
+        }
+        return false;
     }
 
     private boolean invariantStaticArray(String owner, String name, String descriptor) {
@@ -2282,7 +2351,7 @@ final class ReadableMethodEmitter {
                         "array",
                         expr(
                                 List.of(pop()),
-                                v -> backend.referenceArrayAllocation(owner, v.getFirst()),
+                                v -> backend.referenceArrayAllocation(owner, v.getFirst(), loopArrays.get(instruction)),
                                 JavaEffects.ALLOCATE));
             }
             case CHECKCAST -> {
@@ -2370,6 +2439,7 @@ final class ReadableMethodEmitter {
                         + "<"
                         + element
                         + ">";
+        boolean tableRead = !put && kind != 4 && kind != 5 && maskedTableRead(array, index);
         Expr expression =
                 expr(
                         put ? List.of(array, index, value) : List.of(array, index),
@@ -2377,13 +2447,18 @@ final class ReadableMethodEmitter {
                             String stored = put ? v.get(2) : "";
                             if(put && kind == 7)
                                 stored = "std::int16_t(((" + stored + " & 65535) ^ 32768) - 32768)";
+                            if(tableRead)
+                                return "static_cast<::jnative::ConfinedPrimitiveArray<" + element + ">*>("
+                                        + v.getFirst() + ")->elements[" + v.get(1) + "]";
                             ArrayViewKey key = arrayViewKey(array, element);
                             String view = arrayViews.get(key);
                             if(activeArrayCursor != null && activeArrayCursor.matches(key, index)) {
                                 String current = "*" + activeArrayCursor.pointer;
                                 return put ? current + " = " + stored : current;
                             }
-                            if(kind != 5 && (kind != 4 || !put || exactStore) && view != null)
+                            if(kind == 4 && put && !exactStore && view != null)
+                                return view + ".set_checked(" + v.get(1) + ", " + stored + ")";
+                            if(kind != 5 && view != null)
                                 return view
                                         + (exactStore ? ".set_exact" : put ? ".set" : ".get")
                                         + (checkedIndex || uncheckedArrayViews.contains(key) ? "_unchecked(" : "(")
@@ -2401,10 +2476,11 @@ final class ReadableMethodEmitter {
                         },
                         put ? kind == 4 && !exactStore ? JavaEffects.REFERENCE_WRITE : JavaEffects.WRITE
                                 : JavaEffects.READ);
-        if(kind != 5 && (kind != 4 || !put || exactStore)) {
+        if(kind != 5) {
             expression.arrayElement = element;
             expression.arrayStore = put;
         }
+        if(put && kind == 4 && !exactStore) checkedReferenceStores.put(instruction, expression);
         if(put) {
             effect(expression);
             // The successful store has performed its null and bounds checks. Forward
@@ -2756,6 +2832,7 @@ final class ReadableMethodEmitter {
         Function<List<String>, CppEmitter.GuardedPrimitiveCopy> guardedCopy;
         PackedFloatCopy packedCopy;
         boolean confinedArray;
+        int tableLength;
         boolean ordinaryArray;
         boolean stableArrayReference;
         String invariantArray;
@@ -3207,6 +3284,10 @@ final class ReadableMethodEmitter {
     }
 
     private boolean boundedLoopBody(Loop loop, boolean managedEffects) {
+        return boundedLoopBody(loop, managedEffects, null);
+    }
+
+    private boolean boundedLoopBody(Loop loop, boolean managedEffects, Set<String> eagerPollConditions) {
         // Preserve existing synchronized-loop eligibility without extending its proof.
         if(managedEffects && (method.bytecode().access & ACC_SYNCHRONIZED) != 0)
             return boundedLoopBody(loop, false);
@@ -3245,8 +3326,18 @@ final class ReadableMethodEmitter {
                 if(instruction instanceof FieldInsnNode field && opcode == GETSTATIC && field.desc.startsWith("[")
                         && invariantStaticArray(backend.fieldOwner(field.owner, field.name, field.desc),
                         field.name, field.desc)) continue;
-                if(opcode == JSR || opcode == RET
-                        || opcode == AASTORE && !backend.boundedReferenceStore(method.id(), instruction)) return false;
+                if(opcode == JSR || opcode == RET) return false;
+                if(opcode == AASTORE && !backend.boundedReferenceStore(method.id(), instruction)) {
+                    // Only a poll budget can be conditional. A covariant
+                    // destination still polls every iteration and performs
+                    // all original store checks, including exception order.
+                    if(eagerPollConditions == null) return false;
+                    Expr store = checkedReferenceStores.get(instruction);
+                    if(store == null) return false;
+                    String view = arrayViews.get(arrayViewKey(store.values.getFirst(), store.arrayElement));
+                    if(view == null) return false;
+                    eagerPollConditions.add("!" + view + ".accepts_all()");
+                }
                 if(opcode > RETURN
                         && opcode != GETFIELD
                         && opcode != PUTFIELD
@@ -4313,28 +4404,29 @@ final class ReadableMethodEmitter {
                 out.location(indent, header.condition.line);
                 out.line(indent, "if (" + header.condition(invert) + ") {");
                 ++indent;
-                out.activateRoots(indent);
                 out.publishedLazyLoops.add(loop);
-                out.line(indent, "::jnative::LoopSafepoint loop_safepoints;");
             }
             LoopGuard guard = simple ? out.rangeGuard(loop, indent) : null;
             IndexedLoop buffer = out.indexedLoop(loop, counted, guard);
             if(buffer != null) guard = buffer.guard;
+            boolean publishAtPoll = lazy && out.directTransfer(loop, counted, buffer);
+            if(lazy && !publishAtPoll) out.activateLoopRoots(indent);
             if(guard != null) {
                 VectorLoop vector = out.vectorLoop(loop, counted, guard);
                 boolean needsFallback = guard.condition != null;
                 if(needsFallback) out.line(indent, "if (" + guard.condition
                         + (vector == null ? "" : vector.condition) + ") {");
-                if(vector != null) vector.write(out, indent + 1, guard.counter);
+                if(vector != null) vector.write(out, indent + 1, guard.counter, loop);
                 else {
                     out.useUnchecked(guard.arrays, true);
                     out.selectBuffer(buffer);
-                    writeGuardedLoop(out, needsFallback ? indent + 1 : indent, invert, guard, lazy, counted);
+                    writeGuardedLoop(out, needsFallback ? indent + 1 : indent, invert, guard, lazy, counted, publishAtPoll);
                     out.selectBuffer(null);
                     out.useUnchecked(guard.arrays, false);
                 }
                 if(needsFallback) {
                     out.line(indent, "} else {");
+                    if(publishAtPoll) out.activateLoopRoots(indent + 1);
                     writeLoop(out, indent + 1, simple, invert, true, lazy, counted);
                     out.line(indent, "}");
                 }
@@ -4362,7 +4454,7 @@ final class ReadableMethodEmitter {
                 boolean initialTestSatisfied, CountedLoop counted) {
             Block header = loop.header;
             boolean shortLoop = budgeted && simple && out.shortCheckedLoop(loop, counted, invert);
-            String pollBudget = budgeted && !shortLoop ? out.loopPollBudget(loop, indent) : null;
+            String pollCheck = budgeted && !shortLoop ? out.loopPollCheck(loop, indent) : null;
             if(shortLoop) out.line(indent, "loop_safepoints.poll();");
             if(simple) out.location(indent, header.condition.line);
             boolean headerUpdate = !initialTestSatisfied && out.canMoveUpdate(counted);
@@ -4372,9 +4464,9 @@ final class ReadableMethodEmitter {
             out.reset();
             if(!shortLoop) out.line(
                     indent + 1,
-                    pollBudget == null
+                    pollCheck == null
                             ? "loop_safepoints.poll();"
-                            : "if ((" + pollBudget + "++ & 63u) == 0) loop_safepoints.poll();");
+                            : "if (" + pollCheck + ") loop_safepoints.poll();");
             if(testAtHead && !simple) {
                 new StatementsNode(header.steps).write(out, indent + 1);
                 out.location(indent + 1, header.condition.line);
@@ -4383,8 +4475,11 @@ final class ReadableMethodEmitter {
                 out.line(indent + 2, "break;");
                 out.line(indent + 1, "}");
             }
+            Loop previousPoll = out.polledParent;
+            out.polledParent = simple && pollCheck == null && !shortLoop ? loop : null;
             out.writeLoopBody(body, indent + 1, counted, headerUpdate, null);
-            if(out.canMoveUpdate(counted) && pollBudget == null && !shortLoop)
+            out.polledParent = previousPoll;
+            if(out.canMoveUpdate(counted) && pollCheck == null && !shortLoop)
                 out.repeatListAppend(loop, counted, invert, headerUpdate, indent + 1);
             out.label(header, indent + 1);
             out.line(indent, initialTestSatisfied ? "} while (" + header.condition(invert) + ");" : "}");
@@ -4392,7 +4487,7 @@ final class ReadableMethodEmitter {
         }
 
         private void writeGuardedLoop(Writer out, int indent, boolean invert, LoopGuard guard,
-                                      boolean initialTestSatisfied, CountedLoop counted) {
+                                      boolean initialTestSatisfied, CountedLoop counted, boolean publishAtPoll) {
             // The range proof establishes a positive induction step, stable limit,
             // representable final counter and a bounded body on every path.
             // Rows loaded inside the body never survive the poll at a chunk boundary.
@@ -4413,7 +4508,8 @@ final class ReadableMethodEmitter {
             long span = transfer == null ? 64 * guard.step : 1024;
             out.line(indent, initialTestSatisfied ? "do {"
                     : "while (" + loop.header.condition(invert) + ") {");
-            out.line(indent + 1, "loop_safepoints.poll();");
+            if(publishAtPoll) out.pollWithRoots(indent + 1);
+            else out.line(indent + 1, "loop_safepoints.poll();");
             out.line(indent + 1, "const std::int32_t " + end
                     + " = static_cast<std::int32_t>(std::min<std::int64_t>(static_cast<std::int64_t>("
                     + guard.counter.read() + ") + " + span + "LL, " + guard.end + "));");
@@ -4608,8 +4704,8 @@ final class ReadableMethodEmitter {
     private record FloatIntSum(Local accumulator, String source) {}
 
     private record VectorLoop(String condition, List<String> lines, Step index) {
-        void write(Writer out, int indent, Local counter) {
-            out.line(indent, "loop_safepoints.poll();");
+        void write(Writer out, int indent, Local counter, Loop loop) {
+            if(!out.polledBeforeVector(loop)) out.line(indent, "loop_safepoints.poll();");
             for(String line : lines) out.line(indent, line);
             // The last assignment to an index temporary can be live after the loop.
             if(index != null) {
@@ -4950,6 +5046,7 @@ final class ReadableMethodEmitter {
         boolean terminalArgumentsPublished = true;
         boolean initializationPublished;
         CountedLoop activeCounter;
+        Loop polledParent;
         boolean counterInHeader;
         final Set<String> entryRoots = new HashSet<>();
         final Set<Node> publishedBranches = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -5110,6 +5207,7 @@ final class ReadableMethodEmitter {
             }
             if(vector.destination == null || vector.inputs.isEmpty()) return;
             String i = guard.counter.read();
+            line(indent, "JNATIVE_UNROLL_POINTWISE");
             line(indent, "for (; " + end + " - " + i + " >= 4; " + i + " += 4) {");
             for(String statement : vector.lines) line(indent + 1, statement);
             line(indent, "}");
@@ -5403,6 +5501,31 @@ final class ReadableMethodEmitter {
                     : "while (" + condition + ") {");
         }
 
+        // A complete four-lane expression has no back edge or Java calls.
+        // Reuse the parent iteration's unconditional poll only if the
+        // surrounding loop does nothing beyond scalar counter bookkeeping.
+        boolean polledBeforeVector(Loop child) {
+            if(polledParent == null || !polledParent.members.containsAll(child.members)
+                    || child.exit == null || child.exit.start <= child.header.start) return false;
+            int remaining = 16;
+            for(Block member : polledParent.members) {
+                if(child.members.contains(member)) continue;
+                for(int i = member.start; i < member.end; ++i) {
+                    if(--remaining < 0) return false;
+                    var op = instructions.get(i);
+                    int code = op.getOpcode();
+                    if(code == ILOAD || code == ISTORE || code == IINC || code >= ICONST_M1 && code <= SIPUSH)
+                        continue;
+                    if(op instanceof JumpInsnNode jump && (code == GOTO || code >= IFEQ && code <= IF_ICMPLE)) {
+                        int target = positions.get(jump.label);
+                        if(target == polledParent.header.start || target > i) continue;
+                    }
+                    return false;
+                }
+            }
+            return true;
+        }
+
         void writeLoopBody(Node body, int indent, CountedLoop counted, boolean headerUpdate, ArrayCursor cursor) {
             CountedLoop previous = activeCounter;
             boolean previousPlacement = counterInHeader;
@@ -5429,21 +5552,41 @@ final class ReadableMethodEmitter {
             return lazyRoots && lazyLoops.contains(loop);
         }
 
+        void activateLoopRoots(int indent) {
+            activateRoots(indent);
+            line(indent, "::jnative::LoopSafepoint loop_safepoints;");
+        }
+
+        boolean directTransfer(Loop loop, CountedLoop counted, IndexedLoop buffer) {
+            if(buffer == null || buffer.access.relative || !scopedColdRoots || coldRootsActive
+                    || nextRootSlot == 0 || !canMoveUpdate(counted)) return false;
+            // The fast arm only touches a checked span and a confined array.
+            // It has no Java calls, exceptions or root changes between polls.
+            selectBuffer(buffer);
+            boolean transfer = floatTransfer(loop, buffer.guard, counted, "end") != null;
+            selectBuffer(null);
+            return transfer;
+        }
+
+        void pollWithRoots(int indent) {
+            String heap = name("branch_heap");
+            line(indent, "auto& " + heap + " = ::jnative::managed_heap();");
+            line(indent, "if (" + heap + ".collection_pending()) {");
+            if(nextRootSlot > 0) {
+                String values = String.join(", ", rootNames.subList(0, nextRootSlot).stream()
+                        .map(name -> name + ".get()").toList());
+                line(indent + 1, "::jnative::poll_with_roots(" + heap + ", " + values + ");");
+            }
+            else line(indent + 1, heap + ".poll_if_requested();");
+            line(indent, "}");
+        }
+
         void enterCollectingBranch(Node node, int indent) {
             if((!scopedRejoiningRoots && !lazyRoots) || !collectingBranches.contains(node)) return;
             if(entryOnlyRoots) {
                 // This arm hands its last live references to a protected call.
                 // Only the arm-entry poll needs a caller-side root publication.
-                String heap = name("branch_heap");
-                line(indent, "auto& " + heap + " = ::jnative::managed_heap();");
-                line(indent, "if (" + heap + ".collection_pending()) {");
-                if(nextRootSlot > 0) {
-                    String values = String.join(", ", rootNames.subList(0, nextRootSlot).stream()
-                            .map(name -> name + ".get()").toList());
-                    line(indent + 1, "::jnative::poll_with_roots(" + heap + ", " + values + ");");
-                }
-                else line(indent + 1, heap + ".poll_if_requested();");
-                line(indent, "}");
+                pollWithRoots(indent);
                 publishedBranches.add(node);
                 return;
             }
@@ -6024,12 +6167,14 @@ final class ReadableMethodEmitter {
             return startsInRange(loop, counted.update.local, end);
         }
 
-        String loopPollBudget(Loop loop, int indent) {
-            if(!boundedLoopBody(loop, true)) return null;
+        String loopPollCheck(Loop loop, int indent) {
+            Set<String> checks = new LinkedHashSet<>();
+            if(!boundedLoopBody(loop, true, checks)) return null;
             String budget = name("poll_budget");
             line(indent, "// At most 64 bounded iterations between collection checks.");
             line(indent, "std::uint32_t " + budget + " = 0;");
-            return budget;
+            checks.add("(" + budget + "++ & 63u) == 0");
+            return String.join(" || ", checks);
         }
 
         void location(int indent, int next) {

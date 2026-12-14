@@ -11,6 +11,9 @@ import java.util.*;
 public class HashMap<K, V> extends AbstractMap<K, V>
         implements Map<K, V>, Cloneable, Serializable {
     private Node<K, V>[] buckets;
+    // Nodes retain hash(key) in both layouts. Start with the original
+    // low bits and switch once if spreading separates a collision.
+    private boolean spreadBuckets;
     private Node<K, V> head, tail;
     private int count, changes;
     private final float loadFactor;
@@ -138,7 +141,8 @@ public class HashMap<K, V> extends AbstractMap<K, V>
 
     private static Object lookup(HashMap self, Object key, boolean returnValue) {
         int hash = self.hash(key);
-        Node node = self.buckets[hash & (self.buckets.length - 1)];
+        int indexHash = self.spreadBuckets ? hash : hash ^ (hash >>> 16);
+        Node node = self.buckets[indexHash & (self.buckets.length - 1)];
         while (node != null) {
             if (node.hash == hash && self.keysEqual(key, node.key))
                 return returnValue ? node.value : node;
@@ -153,6 +157,7 @@ public class HashMap<K, V> extends AbstractMap<K, V>
                     "java/lang/Object.hashCode()I", "java/lang/Object.equals(Ljava/lang/Object;)Z"},
             callbackKinds = {NativeImport.Invocation.STATIC, NativeImport.Invocation.VIRTUAL, NativeImport.Invocation.VIRTUAL},
             fields = {"java/util/HashMap.buckets:[Lcom/github/xpenatan/jnative/classlib/java/util/HashMap$Node;",
+                    "java/util/HashMap.spreadBuckets:Z",
                     "com/github/xpenatan/jnative/classlib/java/util/HashMap$Node.hash:I",
                     "com/github/xpenatan/jnative/classlib/java/util/HashMap$Node.key:Ljava/lang/Object;",
                     "com/github/xpenatan/jnative/classlib/java/util/HashMap$Node.value:Ljava/lang/Object;",
@@ -170,6 +175,7 @@ public class HashMap<K, V> extends AbstractMap<K, V>
                     NativeImport.Invocation.STATIC, NativeImport.Invocation.STATIC,
                     NativeImport.Invocation.VIRTUAL, NativeImport.Invocation.VIRTUAL},
             fields = {"java/util/HashMap.buckets:[Lcom/github/xpenatan/jnative/classlib/java/util/HashMap$Node;",
+                    "java/util/HashMap.spreadBuckets:Z",
                     "java/util/HashMap.head:Lcom/github/xpenatan/jnative/classlib/java/util/HashMap$Node;",
                     "java/util/HashMap.tail:Lcom/github/xpenatan/jnative/classlib/java/util/HashMap$Node;",
                     "java/util/HashMap.count:I",
@@ -189,6 +195,7 @@ public class HashMap<K, V> extends AbstractMap<K, V>
                     "java/util/HashMap.keysEqual(Ljava/lang/Object;Ljava/lang/Object;)Z"},
             callbackKinds = {NativeImport.Invocation.VIRTUAL, NativeImport.Invocation.VIRTUAL},
             fields = {"java/util/HashMap.buckets:[Lcom/github/xpenatan/jnative/classlib/java/util/HashMap$Node;",
+                    "java/util/HashMap.spreadBuckets:Z",
                     "java/util/HashMap.head:Lcom/github/xpenatan/jnative/classlib/java/util/HashMap$Node;",
                     "java/util/HashMap.tail:Lcom/github/xpenatan/jnative/classlib/java/util/HashMap$Node;",
                     "java/util/HashMap.count:I",

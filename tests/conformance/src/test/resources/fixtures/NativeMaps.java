@@ -96,6 +96,7 @@ public class NativeMaps {
         growthFactors();
         boundedPuts();
         sharedBucket();
+        highHashBits();
         boundedLookups();
         treeMaps();
         callbackCollection();
@@ -104,6 +105,25 @@ public class NativeMaps {
     }
 
     static void require(boolean value) { if (!value) throw new AssertionError(); }
+
+    static void highHashBits() {
+        HashMap<BucketKey, Integer> map = new HashMap<>(8);
+        map.put(null, -1);
+        BucketKey first = new BucketKey(1, 1 << 16);
+        map.put(first, 1);
+        for (int i = 2; i < 100; ++i) map.put(new BucketKey(i, -i << 16), i);
+        require(first.hashes == 1);
+        System.gc();
+        require(map.get(null) == -1 && map.get(new BucketKey(1, 1 << 16)) == 1);
+        int total = 0;
+        for (Map.Entry<BucketKey, Integer> e : map.entrySet()) total += e.getValue();
+        require(total == 4949);
+        for (int i = 2; i < 100; ++i) require(map.remove(new BucketKey(i, -i << 16)) == i);
+        require(map.size() == 2 && map.put(first, 2) == 1 && map.remove(null) == -1);
+        map.clear();
+        map.put(first, 3);
+        require(map.get(first) == 3);
+    }
 
     static void growthFactors() {
         for (float factor : new float[]{0.5f, 1.25f, Float.POSITIVE_INFINITY}) {

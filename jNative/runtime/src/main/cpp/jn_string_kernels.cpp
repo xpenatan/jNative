@@ -194,24 +194,33 @@ std::int32_t string_index_of_code_point(Object* object, std::int32_t value, std:
 }
 
 std::int32_t string_index_of_text(Object* object, Object* part, std::int32_t start) {
-    LocalRoot<String> text(as_string(object));
-    LocalRoot<String> needle(as_string(part));
-    const auto size = length(text.get());
-    const auto needle_size = length(needle.get());
+    auto* haystack = as_string(object);
+    auto* pattern = as_string(part);
+    const auto size = length(haystack);
+    const auto needle_size = length(pattern);
     const auto begin = std::max(std::int32_t(0), start);
     if (needle_size == 0) return std::min(begin, size);
     const auto limit = size - needle_size;
-    StringPoll poll;
     if (size <= 32) {
-        // At most 32*32 comparisons after the entry poll. Avoid bulk-search
-        // setup and per-character polling for these bounded tiny inputs.
-        for (auto i = begin; i <= limit; ++i) {
-            std::int32_t j = 0;
-            while (j < needle_size && text->value[i + j] == needle->value[j]) ++j;
-            if (j == needle_size) return i;
+        // At most 32*32 comparisons after the poll. Publish only on a
+        // collection request and skip candidates with a different final unit.
+        auto& heap = managed_heap();
+        if (heap.collection_pending()) poll_with_roots(heap, haystack, pattern);
+        const auto* data = haystack->value.data();
+        const auto* key = pattern->value.data();
+        for (auto i = begin; i <= limit;) {
+            auto* found = search_candidate(data + i, limit - i + 1, key, needle_size);
+            if (!found) return -1;
+            i = static_cast<std::int32_t>(found - data);
+            if (needle_size <= 3 || std::char_traits<char16_t>::compare(found + 2, key + 2, needle_size - 3) == 0)
+                return i;
+            ++i;
         }
         return -1;
     }
+    LocalRoot<String> text(haystack);
+    LocalRoot<String> needle(pattern);
+    StringPoll poll;
     std::uint64_t comparisons = 0;
     const auto candidate_work = needle_size > 2 ? 3 : 2;
     const auto chunk = 1024 / candidate_work;

@@ -44,6 +44,12 @@ public class StringSearchKernels {
             check("ab".repeat(length) + "ac", "ab".repeat(length / 4) + "ac");
         }
         int random = 0x12345678;
+        // Candidate shares the first two and last UTF-16 units. The
+        // complete match only appears after the mismatched middle unit.
+        check("abXdefabcdef", "abcdef");
+        check("abXdefabYdef", "abcdef");
+        check("zzzzzzzzzzzzzzz", "z");
+        check("zzzzzzzzzzzzzzz", "zz");
         for (int i = 0; i < 400; i++) {
             char[] chars = new char[i * 7 % 2057];
             for (int j = 0; j < chars.length; j++) {

@@ -43,6 +43,10 @@ class NestedReferenceStoreProofTest {
             assertTrue(body(cpp, name).contains("::jnative::reference_set("), name + "\n" + cpp);
         assertFalse(body(cpp, "store").contains("RootFrame<"), cpp);
         String loop = body(cpp, "loop");
+        String checked = body(cpp, "checkedLoop");
+        assertTrue(checked.contains(".set_checked("), checked);
+        assertTrue(checked.contains(".accepts_all() || "), checked);
+        assertTrue(checked.contains("loop_safepoints.poll()"), checked);
         assertTrue(loop.contains("loop_safepoints.poll()"), loop);
         assertTrue(loop.contains("ReferenceArrayView target_elements"), loop);
         assertTrue(loop.contains("target_elements.set_exact("), loop);

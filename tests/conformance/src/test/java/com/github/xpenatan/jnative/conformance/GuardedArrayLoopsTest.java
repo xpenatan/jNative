@@ -44,6 +44,7 @@ class GuardedArrayLoopsTest {
         assertTrue(bodies.get("observable").contains("::of("), bodies.get("observable"));
         String integrate = bodies.get("integrate");
         assertTrue(integrate.contains("Float4::load("), integrate);
+        assertTrue(integrate.contains("JNATIVE_UNROLL_POINTWISE"), integrate);
         assertTrue(integrate.contains("loop_safepoints.poll()"), integrate);
         assertFalse(bodies.get("dependent").contains("Float4::"));
         String transform = bodies.get("transform");

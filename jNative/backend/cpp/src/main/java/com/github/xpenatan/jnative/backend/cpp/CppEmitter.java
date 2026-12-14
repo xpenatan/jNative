@@ -1809,9 +1809,19 @@ public final class CppEmitter implements Opcodes {
     }
 
     String referenceArrayAllocation(String component, String length) {
+        return referenceArrayAllocation(component, length, null);
+    }
+
+    String referenceArrayAllocation(String component, String length, String reusable) {
         String descriptor = component.startsWith("[") ? "[" + component : "[L" + component + ";";
         String componentId = classIds.containsKey(component) ? className(component) + "::class_id" : "0";
-        return "::jnative::ReferenceArray::create_literal(" + length + ", " + quote(descriptor) + ", " + componentId + ")";
+        String factory = reusable == null ? "::jnative::ReferenceArray::create_literal" : reusable + ".references";
+        return factory + "(" + length + ", " + quote(descriptor) + ", " + componentId + ")";
+    }
+
+    Map<AbstractInsnNode, Set<Integer>> reusableArrays(Program.Method method, List<AbstractInsnNode> code,
+            Map<AbstractInsnNode, Integer> positions) {
+        return LoopArrays.reusable(method, arrayBorrowing, code, positions);
     }
 
     String typeCheckArgument(String owner) {
@@ -2970,6 +2980,10 @@ public final class CppEmitter implements Opcodes {
 
     boolean singleEntryThread() {
         return ownedArrays.singleEntryThread();
+    }
+
+    boolean externallyObservableField(String name, String descriptor) {
+        return arrayBorrowing.externallyObservable(name, descriptor);
     }
 
     private boolean verifiedArraycopy(MethodInsnNode call) {

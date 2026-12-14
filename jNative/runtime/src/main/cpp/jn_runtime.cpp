@@ -1274,16 +1274,6 @@ void string_from_chars(Object* object, Object* characters, std::int32_t offset, 
     string->value.resize(count);
     for (std::int32_t i = 0; i < count; ++i) string->value[i] = array_get<std::uint16_t>(characters, offset + i);
 }
-std::int32_t identity_hash(Object* object) {
-    if (!object) return 0;
-    // Aligned addresses leave low bits constant, clustering identity keys in
-    // power-of-two hash tables. Mix both halves of the stable nonmoving address.
-    const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(object));
-    std::uint32_t hash = static_cast<std::uint32_t>(address) ^ static_cast<std::uint32_t>(address >> 32);
-    hash = (hash ^ (hash >> 16)) * UINT32_C(0x85ebca6b);
-    hash = (hash ^ (hash >> 13)) * UINT32_C(0xc2b2ae35);
-    return signed32(hash ^ (hash >> 16));
-}
 Object* object_string(Object* object) {
     require_non_null(object);
     if (object->runtime_kind == RuntimeKind::string)

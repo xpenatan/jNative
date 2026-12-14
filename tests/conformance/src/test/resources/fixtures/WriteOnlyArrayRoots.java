@@ -22,6 +22,29 @@ public class WriteOnlyArrayRoots {
         return Child.observed[0];
     }
 
+    static void transfer(int[] source, int[] target) {
+        System.arraycopy(source, 0, target, 0, source.length);
+        sink = target;
+    }
+
+    static int copied(int[] source) {
+        int[] target = new int[source.length];
+        transfer(source, target);
+        System.gc();
+        return target[0];
+    }
+
+    static void publishVisible(int[] array) {
+        observed = array;
+    }
+
+    static int visible(int length) {
+        int[] target = new int[length];
+        publishVisible(target);
+        Child.observed[0] = 23;
+        return target[0];
+    }
+
     static int expose(int length) {
         int[] values = new int[length];
         exported = values;
@@ -48,6 +71,8 @@ public class WriteOnlyArrayRoots {
 
     public static void main(String[] args) {
         System.out.println(publish(67));
+        System.out.println(copied(new int[]{31, 41}));
+        System.out.println(visible(4));
         System.out.println(observe(67));
         System.out.println(expose(67));
         System.out.println(readElements(67));

@@ -46,6 +46,13 @@ class InitializedDependencyEntryTest {
                             return new float[] {1, 2, 3, 4};
                         }
                     }
+                    static class DirectTable {
+                        static final float[] samples = new float[4];
+                        static {
+                            samples[3] = 41;
+                            System.gc();
+                        }
+                    }
                     static class Lookup {
                         static int marker = initializeLookup();
                         static int initializeLookup() {
@@ -56,11 +63,14 @@ class InitializedDependencyEntryTest {
                         }
                         static float first(int index) { return Table.values[index]; }
                         static float second(int index) { return Table.values[index + 1]; }
+                        static float masked(int index) { return DirectTable.samples[index & 3]; }
+                        static float wide(int index) { return DirectTable.samples[index & 7]; }
                     }
                     static final class Worker {
                         float readFirst(int index) { return Lookup.first(index); }
                         float readSecond(int index) { return Lookup.second(index); }
                         float readLocal(int index) { return Table.values[index]; }
+                        float readMasked(int index) { return Lookup.masked(index) + Lookup.wide(index); }
                         void writeLocal(float[] output, int index, boolean update) {
                             if (update) {
                                 output[0] = readLocal(index);
@@ -95,6 +105,11 @@ class InitializedDependencyEntryTest {
                         catch (NullPointerException expected) { System.out.println("null"); }
                         System.out.println(Kernel.combine(new Worker(), 1));
                         System.out.println(Lookup.first(2));
+                        System.out.println(new Worker().readMasked(3));
+                        DirectTable.samples[3] = 17;
+                        System.out.println(new Worker().readMasked(3));
+                        try { new Worker().readMasked(-1); }
+                        catch (ArrayIndexOutOfBoundsException expected) { System.out.println("wide mask"); }
                         new Worker().writeLocal(output, 1, true);
                         System.out.println(Arrays.toString(output));
                         try { new Worker().writeLocal(output, 3, true); }
@@ -137,6 +152,13 @@ class InitializedDependencyEntryTest {
         assertFalse(externalEntry.startsWith("JNATIVE_INLINE_ENTRY "), externalEntry);
         if(sharedBodies) assertTrue(externalEntry.startsWith("JNATIVE_FORCEINLINE "), externalEntry);
         String lookupDefinitions = sharedBodies ? definitions : lookup;
+        int masked = lookupDefinitions.indexOf("::initialized_masked(");
+        int wide = lookupDefinitions.indexOf("::initialized_wide(");
+        assertTrue(masked >= 0 && wide >= 0, lookupDefinitions);
+        assertTrue(lookupDefinitions.substring(masked, lookupDefinitions.indexOf("\n}", masked))
+                .contains("ConfinedPrimitiveArray<float>"), lookupDefinitions);
+        assertFalse(lookupDefinitions.substring(wide, lookupDefinitions.indexOf("\n}", wide))
+                .contains("ConfinedPrimitiveArray<float>"), lookupDefinitions);
         for (String name : List.of("first", "second")) {
             int start = lookupDefinitions.indexOf("::initialized_" + name + "(");
             int end = lookupDefinitions.indexOf("\n}", start);

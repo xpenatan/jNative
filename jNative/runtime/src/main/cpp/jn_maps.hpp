@@ -28,6 +28,11 @@ public:
     }
 };
 
+inline std::int32_t hashmap_index_hash(std::int32_t code, bool spread) {
+    // Java's hash spread is its own inverse.
+    return spread ? code : code ^ unsigned_shift(code, 16);
+}
+
 inline Object* hashmap_first_node(ReferenceArray* table, std::int32_t hash) {
     // HashMap's private table starts at capacity >= 1 and only doubles. The
     // mask therefore proves the index is in range, including negative hashes.
@@ -67,11 +72,11 @@ JNATIVE_NOINLINE Object* hashmap_lookup_chain(Object* receiver, Object* key, Obj
     return nullptr;
 }
 
-template<class Lookup, class HashCode, class Equals, class Buckets, class Hash,
+template<class Lookup, class HashCode, class Equals, class Buckets, class Spread, class Hash,
          class Key, class Value, class Next>
 JNATIVE_FORCEINLINE Object* hashmap_lookup(Object* receiver, Object* key, std::int32_t return_value,
                       Lookup fallback, HashCode hash_code, Equals equals,
-                      Buckets buckets, Hash hash, Key node_key, Value value, Next next) {
+                      Buckets buckets, Spread spread, Hash hash, Key node_key, Value value, Next next) {
     // Subclasses may override the protected hash/equality hooks. Their Java
     // driver remains authoritative; exact base maps can use Object callbacks.
     // The protected callback owns argument publication. No references survive
@@ -79,9 +84,10 @@ JNATIVE_FORCEINLINE Object* hashmap_lookup(Object* receiver, Object* key, std::i
     if (!buckets.exact_owner(receiver)) return fallback(receiver, key, return_value);
     std::int32_t code = 0;
     if (key && !hash_code.try_invoke(&code, key)) return fallback(receiver, key, return_value);
+    const auto original = code;
     code ^= unsigned_shift(code, 16);
     auto* table = reference_array(buckets.get(receiver));
-    Object* node = hashmap_first_node(table, code);
+    Object* node = hashmap_first_node(table, spread.get(receiver) ? code : original);
     if (!node) return nullptr;
     // Keep first-bucket work bounded and inline. Traversal state and cooperative
     // slow calls then do not enlarge the common path's register/stack footprint.
@@ -107,10 +113,10 @@ inline std::int32_t hashmap_capacity(std::int32_t capacity) {
     return size;
 }
 
-template<class Buckets, class Head, class Tail, class Count, class Changes, class Load, class Threshold,
+template<class Buckets, class Spread, class Head, class Tail, class Count, class Changes, class Load, class Threshold,
         class Hash, class Key, class Value, class Next, class Before, class After>
 struct HashMapState {
-    Buckets buckets; Head head; Tail tail; Count count; Changes changes; Load load; Threshold threshold;
+    Buckets buckets; Spread spread; Head head; Tail tail; Count count; Changes changes; Load load; Threshold threshold;
     Hash hash; Key key; Value value; Next next; Before before; After after;
 };
 
@@ -119,7 +125,8 @@ Object* hashmap_locate(FrameRoot<>& map, FrameRoot<>& wanted, FrameRoot<>& node,
                        std::int32_t code, State fields, Equals equals) {
     // Reuse the caller's published slots through callbacks and collision-chain polls.
     Object* buckets = fields.buckets.get(map.get());
-    node.set(reference_get(buckets, code & (array_length(buckets) - 1)));
+    auto index = hashmap_index_hash(code, fields.spread.get(map.get()));
+    node.set(reference_get(buckets, index & (array_length(buckets) - 1)));
     std::uint32_t work = 0;
     while (node.get()) {
         if (fields.hash.get(node.get()) == code
@@ -144,6 +151,7 @@ void hashmap_grow(Object* receiver, State fields, MakeBuckets make_buckets) {
     grown.set(make_buckets(size << 1));
     auto* grown_array = reference_array(grown.get());
     const std::int32_t mask = grown_array->length - 1;
+    const bool spread = fields.spread.get(map.get());
     const bool compatible = grown_array->accepts_any_reference
             || (source_array->component_class_id != 0
                 && source_array->component_class_id == grown_array->component_class_id);
@@ -155,7 +163,7 @@ void hashmap_grow(Object* receiver, State fields, MakeBuckets make_buckets) {
         node.set(source_array->elements[static_cast<std::uint32_t>(i)].get());
         while (node.get()) {
             next.set(fields.next.get(node.get()));
-            std::int32_t slot = fields.hash.get(node.get()) & mask;
+            std::int32_t slot = hashmap_index_hash(fields.hash.get(node.get()), spread) & mask;
             grown_array->bounds(slot);
             auto& entry = grown_array->elements[static_cast<std::uint32_t>(slot)];
             fields.next.set(node.get(), entry.get());
@@ -176,11 +184,34 @@ struct HashMapBucket {
     Object* first;
 };
 
-inline HashMapBucket hashmap_bucket(Object* buckets, std::int32_t code) {
-    auto* table = reference_array(buckets);
-    const auto slot = code & (table->length - 1);
+template<class State>
+inline HashMapBucket hashmap_bucket(Object* map, std::int32_t code, State fields) {
+    auto* table = reference_array(fields.buckets.get(map));
+    const auto slot = hashmap_index_hash(code, fields.spread.get(map)) & (table->length - 1);
     table->bounds(slot);
     return {table, slot, table->elements[slot].get()};
+}
+
+// The caller roots the table and the map. The insertion-order list keeps
+// every node reachable while the bucket chains are rebuilt, even at polls.
+// Only touch occupied buckets, so the switch costs O(size) even on sparse
+// maps. No Java callback or node allocation is needed.
+template<class State>
+JNATIVE_NOINLINE void hashmap_spread(Object* map, ReferenceArray* table, State fields) {
+    const auto mask = table->length - 1;
+    std::uint32_t work = 0;
+    for (auto node = fields.head.get(map); node; node = fields.after.get(node)) {
+        auto slot = hashmap_index_hash(fields.hash.get(node), false) & mask;
+        table->elements[slot].set(nullptr);
+        if ((++work & 1023) == 0) safepoint();
+    }
+    for (auto node = fields.head.get(map); node; node = fields.after.get(node)) {
+        auto& entry = table->elements[fields.hash.get(node) & mask];
+        fields.next.set(node, entry.get());
+        entry.set(node);
+        if ((++work & 1023) == 0) safepoint();
+    }
+    fields.spread.set(map, true);
 }
 
 template<class State, class MakeNode, class MakeBuckets>
@@ -203,6 +234,9 @@ Object* hashmap_insert(Object* receiver, Object* key, Object* value, std::int32_
     const auto count = add(fields.count.get(map.get()), 1);
     fields.count.set(map.get(), count);
     fields.changes.set(map.get(), add(fields.changes.get(map.get()), 1));
+    if (bucket.first && !fields.spread.get(map.get())
+            && ((fields.hash.get(bucket.first) ^ code) & (bucket.table->length - 1)) != 0)
+        hashmap_spread(map.get(), bucket.table, fields);
     if (static_cast<float>(count) > fields.threshold.get(map.get()))
         hashmap_grow(map.get(), fields, make_buckets);
     return nullptr;
@@ -225,7 +259,7 @@ JNATIVE_NOINLINE Object* hashmap_put_slow(Object* receiver, Object* key, Object*
         fields.value.set(node.get(), replacement.get());
         return old;
     }
-    auto bucket = hashmap_bucket(fields.buckets.get(map.get()), code);
+    auto bucket = hashmap_bucket(map.get(), code, fields);
     return hashmap_insert(map.get(), wanted.get(), replacement.get(), code, bucket, fields, make_node, make_buckets);
 }
 
@@ -239,7 +273,7 @@ Object* hashmap_put(Object* receiver, Object* key, Object* value, Hash hash, Equ
     if (!fields.buckets.exact_owner(receiver) || (key && !hash_code.try_invoke(&code, key)))
         return hashmap_put_slow(receiver, key, value, 0, false, fields, hash, equals, make_node, make_buckets);
     code ^= unsigned_shift(code, 16);
-    auto bucket = hashmap_bucket(fields.buckets.get(receiver), code);
+    auto bucket = hashmap_bucket(receiver, code, fields);
     Object* node = bucket.first;
     // Distinct full hashes can share the same bucket. Skip at most four
     // entries without calling Java, then leave longer chains to the rooted
@@ -266,7 +300,7 @@ Object* hashmap_put(Object* receiver, Object* key, Object* value, Hash hash, Equ
         }
         // An equality callback may mutate or resize the map. Only reuse
         // the first probe when no user code intervenes before insertion.
-        bucket = hashmap_bucket(fields.buckets.get(receiver), code);
+        bucket = hashmap_bucket(receiver, code, fields);
     }
     return hashmap_insert(receiver, key, value, code, bucket, fields, make_node, make_buckets);
 }
@@ -284,7 +318,7 @@ Object* hashmap_remove(Object* receiver, Object* key, Hash hash, Equals equals, 
     FrameRoot<> next(roots.slot(6));
     std::int32_t code = hash(map.get(), wanted.get());
     Object* buckets = fields.buckets.get(map.get());
-    std::int32_t slot = code & (array_length(buckets) - 1);
+    std::int32_t slot = hashmap_index_hash(code, fields.spread.get(map.get())) & (array_length(buckets) - 1);
     node.set(reference_get(buckets, slot));
     std::uint32_t work = 0;
     while (node.get()) {
