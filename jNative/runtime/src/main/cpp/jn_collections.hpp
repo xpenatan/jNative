@@ -3,6 +3,16 @@
 #include "jn_arrays.hpp"
 
 namespace jnative {
+// Match default ArrayList.grow's 10, 16, 32, ... sequence so later
+// ensureCapacity calls invalidate iterators at the same boundaries.
+// Keep larger allocations incremental and bound the work before a poll.
+inline std::int32_t repeated_append_capacity(std::int32_t limit) {
+    if (limit <= 16 || limit > 8192) return 0;
+    std::int32_t size = 16;
+    while (size < limit) size *= 2;
+    return size;
+}
+
 // The first add in a group always goes through the Java implementation,
 // including its growth and failure paths. Fill only existing spare capacity
 // with the same reference. Keep the loop's 64-iteration polling bound.

@@ -153,8 +153,12 @@ final class MethodEffects {
     }
 
     boolean bounded(MethodId id) {
+        return boundedWork(id) != 0;
+    }
+
+    int boundedWork(MethodId id) {
         Summary summary = summaries.get(id);
-        return summary != null && summary.bounded() && summary.initialized().isEmpty();
+        return summary != null && summary.initialized().isEmpty() ? summary.work() : 0;
     }
 
     boolean boundedReturn(MethodId id) {

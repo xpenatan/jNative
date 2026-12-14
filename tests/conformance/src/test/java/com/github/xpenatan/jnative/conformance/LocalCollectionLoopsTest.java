@@ -36,6 +36,7 @@ class LocalCollectionLoopsTest {
         Path directory = generated.request().generatedSourcesDirectory();
         String cpp = Files.readString(directory.resolve("java_inline.hpp"))
                 + Files.readString(directory.resolve("classes/LocalCollectionLoops.cpp"));
+        assertTrue(body(cpp, "read").contains("ReadOnlyEntryCursor<"), body(cpp, "read"));
         assertTrue(body(cpp, "walk").contains("LocalEntryCursor<"), body(cpp, "walk"));
         assertTrue(body(cpp, "walk").contains(".advance("));
         assertFalse(body(cpp, "walk").contains("entrySet("), body(cpp, "walk"));
@@ -45,6 +46,8 @@ class LocalCollectionLoopsTest {
             assertFalse(body(cpp, name).contains("LocalEntryCursor<"), name);
         }
         assertTrue(body(cpp, "append").contains("repeat_list_append("), body(cpp, "append"));
+        assertTrue(body(cpp, "fresh").contains("repeated_append_capacity("), body(cpp, "fresh"));
+        assertFalse(body(cpp, "append").contains("repeated_append_capacity("));
         assertTrue(body(cpp, "literals").contains("repeat_list_append("), body(cpp, "literals"));
         assertFalse(body(cpp, "different").contains("repeat_list_append("));
         var result = builder.compile(generated);

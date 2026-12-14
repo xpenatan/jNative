@@ -12,6 +12,13 @@ public class LocalCollectionLoops {
         if(!condition) throw new AssertionError();
     }
 
+    static int read(HashMap<Integer, Integer> map) {
+        int sum = 0;
+        for(Map.Entry<Integer, Integer> entry : map.entrySet())
+            sum += entry.getKey() + entry.getValue();
+        return sum;
+    }
+
     static int walk(HashMap<Integer, Integer> map, boolean mutate) {
         var iterator = map.entrySet().iterator();
         int sum = 0;
@@ -59,7 +66,14 @@ public class LocalCollectionLoops {
             empty(map);
             throw new AssertionError();
         } catch(NoSuchElementException expected) {}
+        require(read(map) == 0);
+        map.put(0, null);
+        try {
+            read(map);
+            throw new AssertionError();
+        } catch(NullPointerException expected) {}
         for(int i = 0; i < 4; i++) map.put(i, i);
+        require(read(map) == 12);
         require(walk(map, false) == 10);
         require(walk(map, false) == 14);
         alias(map);
@@ -79,6 +93,12 @@ public class LocalCollectionLoops {
         int i;
         for(i = start; i < limit; i++) list.add(marker);
         return i;
+    }
+
+    static ArrayList<Object> fresh(int limit, Object marker) {
+        var list = new ArrayList<Object>();
+        for(int i = 0; i < limit; ++i) list.add(marker);
+        return list;
     }
 
     static void different(ArrayList<Object> list, int limit) {
@@ -102,6 +122,14 @@ public class LocalCollectionLoops {
         } catch(NullPointerException expected) {}
         var list = new CountingList();
         Object marker = new Object();
+        for(int size : new int[] {-1, 0, 1, 10, 16, 17, 31, 32, 63, 64, 65, 256, 8192, 8193}) {
+            var filled = fresh(size, marker);
+            require(filled.size() == (size > 0 ? size : 0));
+            System.gc();
+            for(Object item : filled) require(item == marker);
+            filled.add(null);
+            require(filled.get(filled.size() - 1) == null);
+        }
         require(append(null, 1, 0, marker) == 1);
         require(append(list, -3, 127, marker) == 127);
         require(append(list, Integer.MAX_VALUE - 65, Integer.MAX_VALUE, null) == Integer.MAX_VALUE);

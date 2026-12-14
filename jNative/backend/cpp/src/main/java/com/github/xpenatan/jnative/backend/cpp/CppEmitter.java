@@ -78,6 +78,7 @@ public final class CppEmitter implements Opcodes {
     private final Map<String, Integer> classLiterals = new LinkedHashMap<>();
     private final Map<MethodId, Boolean> boundedRuntimeEffects = new HashMap<>();
     private boolean readableLibraryCalls;
+    private boolean usesLoopHash;
     private final List<ReadabilityFallback> readabilityFallbacks = new ArrayList<>();
     private static final MethodId TO_STRING =
             new MethodId("java/lang/Object", "toString", "()Ljava/lang/String;");
@@ -114,6 +115,7 @@ public final class CppEmitter implements Opcodes {
         initializedDependencyEntries = Set.of();
         inliningPlan = InliningPlan.EMPTY;
         protectedCallbackTargets = Set.of();
+        usesLoopHash = false;
         classIds.clear();
         interfaceCastArguments.clear();
         stringLiterals.clear();
@@ -385,11 +387,11 @@ public final class CppEmitter implements Opcodes {
         emitClasses(header, sources);
         sources.put("method-effects.tsv", methodEffects.report());
         line("namespace generated {");
-        emitDispatchers(support, finalizedReadable);
+        StringBuilder inlineBodies = new StringBuilder("#pragma once\n").append(inlinePreamble);
+        emitDispatchers(support, finalizedReadable, inlineBodies);
         line("}\n");
         emitRuntimeAdapters(sources, support);
         support.finish(out);
-        StringBuilder inlineBodies = new StringBuilder("#pragma once\n").append(inlinePreamble);
         int inlineOffset = 0;
         int inlineLine = 1;
         for(ClassNode owner : program.classes().values()) {
@@ -2314,8 +2316,59 @@ public final class CppEmitter implements Opcodes {
         }
     }
 
+    private static final MethodId OBJECT_HASH = new MethodId("java/lang/Object", "hashCode", "()I");
+
+    private boolean loopHashAvailable(MethodId id) {
+        return OBJECT_HASH.equals(id) && !request.stackTraces().javaFrames()
+                && boundedRuntimeAttempt(id).equals("jnative::try_object_hash")
+                && program.bindings().interfaceImplementations(id).isEmpty();
+    }
+
+    boolean selectLoopHash(MethodInsnNode call) {
+        if(call.getOpcode() != INVOKEVIRTUAL || !loopHashAvailable(new MethodId(call.owner, call.name, call.desc))
+                || !protectsDispatchArguments(call)) return false;
+        usesLoopHash = true;
+        return true;
+    }
+
+    // Keep the common leaf dispatch visible in a counted loop. Bound both
+    // code size and work. All other receivers poll with a protected argument
+    // and take the original virtual call, including Java string substitutions.
+    private void emitLoopHash(StringBuilder header, Map<MethodId, List<String>> targets) {
+        header.append("\nnamespace jnative {\n")
+                .append("JNATIVE_FORCEINLINE std::int32_t loop_hash_code(Object* receiver) {\n")
+                .append("    require_non_null(receiver);\n")
+                .append("    switch (receiver->type_id()) {\n");
+        int remaining = 4;
+        for(var entry : targets.entrySet()) {
+            MethodId id = entry.getKey();
+            if(methodEffects.boundedWork(id) > 32 || isInterface(id.owner())
+                    || program.methods().get(id).nativeSymbol() != null || entry.getValue().size() > remaining) continue;
+            remaining -= entry.getValue().size();
+            for(String implementation : entry.getValue())
+                header.append("        case ").append(className(implementation)).append("::class_id:\n");
+            header.append("            return static_cast<").append(className(id.owner()))
+                    .append("*>(receiver)->").append(names.simpleName(id.owner())).append("::")
+                    .append(memberName(id)).append("();\n");
+        }
+        header.append("""
+                        case 0: {
+                            std::int32_t hash;
+                            if (try_object_hash(&hash, receiver)) return hash;
+                            break;
+                        }
+                        default: break;
+                    }
+                    auto& heap = managed_heap();
+                    if (heap.collection_pending()) poll_with_roots(heap, receiver);
+                    return %s(receiver);
+                }
+                }
+                """.formatted(names.call(OBJECT_HASH)));
+    }
+
     private void emitDispatchers(SupportSources support,
-                                 Map<MethodId, ReadableMethodEmitter.Result> readable) {
+                                 Map<MethodId, ReadableMethodEmitter.Result> readable, StringBuilder inlineBodies) {
         var implementations = new ArrayList<>(program.instantiatedClasses());
         implementations.sort(Comparator.comparingInt(this::depth).reversed().thenComparing(s -> s));
         for(MethodId call : names.calls()) {
@@ -2367,6 +2420,7 @@ public final class CppEmitter implements Opcodes {
                 (methodEffects.bounded(target) ? boundedTargets : targets)
                         .computeIfAbsent(target, ignored -> new ArrayList<>()).add(implementation);
             }
+            if(usesLoopHash && OBJECT_HASH.equals(call)) emitLoopHash(inlineBodies, boundedTargets);
             // Keep small noncollecting dispatch independent of the number of
             // classes sharing a collecting implementation. Adding a cold subtype
             // must not force an indirect jump table for otherwise tiny leaf calls.

@@ -44,7 +44,10 @@ class GuardedArrayLoopsTest {
         assertTrue(bodies.get("observable").contains("::of("), bodies.get("observable"));
         String integrate = bodies.get("integrate");
         assertTrue(integrate.contains("Float4::load("), integrate);
-        assertTrue(integrate.contains("JNATIVE_UNROLL_POINTWISE"), integrate);
+        assertFalse(integrate.contains("_lanes"), integrate);
+        String repeated = bodies.get("repeated");
+        assertTrue(repeated.contains("_lanes") && repeated.contains(".object() != "), repeated);
+        assertFalse(bodies.get("changing").contains("_lanes"), bodies.get("changing"));
         assertTrue(integrate.contains("loop_safepoints.poll()"), integrate);
         assertFalse(bodies.get("dependent").contains("Float4::"));
         String transform = bodies.get("transform");
@@ -195,7 +198,31 @@ class GuardedArrayLoopsTest {
                                 for (int i = 0; i < path.length; ++i) total += table[path[i]];
                                 return total;
                             }
+                            static long compareHashes(Object[] keys, int[] expected) {
+                                long total = Long.MAX_VALUE;
+                                for (int i = 0; i < keys.length; ++i)
+                                    total += System.identityHashCode(keys[i]) == expected[i] ? i + 1 : -1;
+                                return total;
+                            }
+                            static int selectIndex(int[] source, int[] offsets) {
+                                int sum = 0;
+                                for (int i = 0; i < source.length; ++i)
+                                    sum += source[(i & 1) == 0 ? i : offsets[i]];
+                                return sum;
+                            }
                             static void gathers() {
+                                Object[] keys = new Object[129];
+                                int[] hashes = new int[129];
+                                for (int i = 1; i < keys.length; i++) {
+                                    keys[i] = new Object();
+                                    hashes[i] = System.identityHashCode(keys[i]) ^ (i & 1);
+                                }
+                                System.out.println(compareHashes(keys, hashes));
+                                System.out.println(compareHashes(new Object[0], null));
+                                try { compareHashes(keys, new int[64]); }
+                                catch (ArrayIndexOutOfBoundsException expected) { System.out.println("short"); }
+                                try { selectIndex(new int[3], new int[] {0, -1, 2}); }
+                                catch (ArrayIndexOutOfBoundsException expected) { System.out.println("selected"); }
                                 for (int size : new int[] {0, 1, 4, 7, 11, 63, 64, 65, 127, 129})
                                     System.out.println(gather(size, -1, 0));
                                 for (int bad : new int[] {0, 3, 63, 64, 66}) {
@@ -306,6 +333,9 @@ class GuardedArrayLoopsTest {
         assertTrue(interleave.contains(".set_unchecked("), interleave);
         assertTrue(interleave.contains("} else {"), interleave);
         String branching = methods.get("branching");
+        String hashes = methods.get("compareHashes");
+        assertTrue(hashes.contains("chunk_end") && hashes.contains("expected_elements.get_unchecked("), hashes);
+        assertFalse(methods.get("selectIndex").contains("source_elements.get_unchecked("), methods.get("selectIndex"));
         assertTrue(branching.contains("source_elements.get_unchecked("), branching);
         assertTrue(branching.contains("target_elements.set_unchecked("), branching);
         assertTrue(branching.contains("occupied_elements.set("), branching);

@@ -5,6 +5,7 @@ import static org.objectweb.asm.Opcodes.*;
 import com.github.xpenatan.jnative.compiler.Annotations;
 import com.github.xpenatan.jnative.compiler.Program;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -12,7 +13,10 @@ import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.IincInsnNode;
+import org.objectweb.asm.tree.JumpInsnNode;
+import org.objectweb.asm.tree.LookupSwitchInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
+import org.objectweb.asm.tree.TableSwitchInsnNode;
 import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
 
@@ -27,7 +31,8 @@ final class LocalEntryIteration {
     private LocalEntryIteration() {}
 
     static void plan(Program program, Program.Method method, CppEmitter backend, CppNames names,
-                     List<AbstractInsnNode> code, Set<Integer> starts, Set<String> usedNames,
+                     List<AbstractInsnNode> code, Map<AbstractInsnNode, Integer> positions,
+                     Set<Integer> starts, Set<String> usedNames,
                      List<String> declarations, Map<MethodInsnNode, String> operations) {
         // Parameter slots may contain an unrelated iterator on a path bypassing the store.
         int firstLocal = (method.bytecode().access & ACC_STATIC) == 0 ? 1 : 0;
@@ -52,7 +57,10 @@ final class LocalEntryIteration {
             FieldInsnNode owner = ownerField(producer);
             if(owner == null || !privateUses(code, starts, store)) continue;
             String name = CppNames.unique("entry_cursor", usedNames);
-            declarations.add("::jnative::LocalEntryCursor<" + names.className(MAP) + ", "
+            boolean readOnly = backend.singleEntryThread() && readOnlyTraversal(program, backend, names,
+                    code, positions, starts, i + 2, store, operations);
+            String cursor = readOnly ? "ReadOnlyEntryCursor" : "LocalEntryCursor";
+            declarations.add("::jnative::" + cursor + "<" + names.className(MAP) + ", "
                     + names.className(NODE) + "> " + name + ";");
             if(i > 0 && !starts.contains(i) && code.get(i - 1) instanceof MethodInsnNode view
                     && view.name.equals("entrySet") && view.desc.equals("()Ljava/util/Set;")
@@ -75,6 +83,63 @@ final class LocalEntryIteration {
                 }
             }
         }
+    }
+
+    // Recognize one complete while (it.hasNext()) { ... it.next() ... }
+    // with a straight-line, read-only body. No callback, alternate entry,
+    // second traversal or map mutation may detach the saved next node.
+    private static boolean readOnlyTraversal(Program program, CppEmitter backend, CppNames names,
+            List<AbstractInsnNode> code, Map<AbstractInsnNode, Integer> positions, Set<Integer> starts,
+            int header, VarInsnNode store, Map<MethodInsnNode, String> operations) {
+        if(header + 5 >= code.size()
+                || !(code.get(header) instanceof VarInsnNode first) || first.var != store.var
+                || !(code.get(header + 1) instanceof MethodInsnNode test) || !test.name.equals("hasNext")
+                || !(code.get(header + 2) instanceof JumpInsnNode branch) || branch.getOpcode() != IFEQ
+                || !(code.get(header + 3) instanceof VarInsnNode second) || second.var != store.var
+                || !(code.get(header + 4) instanceof MethodInsnNode step) || !step.name.equals("next")) return false;
+        int exit = positions.get(branch.label);
+        if(exit <= header + 5 || !(code.get(exit - 1) instanceof JumpInsnNode back)
+                || back.getOpcode() != GOTO || positions.get(back.label) != header) return false;
+        for(var op : code) {
+            if(op instanceof VarInsnNode use && use.var == store.var
+                    && use != store && use != first && use != second) return false;
+            if(op instanceof TableSwitchInsnNode || op instanceof LookupSwitchInsnNode) return false;
+            if(op != back && op instanceof JumpInsnNode jump) {
+                int destination = positions.get(jump.label);
+                if(destination >= header && destination < exit) return false;
+            }
+        }
+        Map<MethodInsnNode, String> getters = new IdentityHashMap<>();
+        for(int i = header + 5; i < exit - 1; i++) {
+            if(i > header + 5 && starts.contains(i)) return false;
+            var op = code.get(i);
+            int opcode = op.getOpcode();
+            if(opcode == CHECKCAST || opcode == IINC
+                    || opcode >= ICONST_M1 && opcode <= SIPUSH || opcode >= ILOAD && opcode <= ALOAD
+                    || opcode >= ISTORE && opcode <= ASTORE || opcode >= IADD && opcode <= DCMPG) continue;
+            if(!(op instanceof MethodInsnNode call) || (opcode != INVOKEINTERFACE && opcode != INVOKEVIRTUAL))
+                return false;
+            var id = backend.directTarget(call);
+            var target = id == null ? null : program.methods().get(id);
+            if(target == null || target.nativeSymbol() != null || !call.desc.startsWith("()")
+                    || !target.bytecode().tryCatchBlocks.isEmpty()
+                    || (target.bytecode().access & (ACC_STATIC | ACC_SYNCHRONIZED)) != 0) return false;
+            var body = new ArrayList<AbstractInsnNode>();
+            for(var instruction : target.bytecode().instructions)
+                if(instruction.getOpcode() >= 0) body.add(instruction);
+            if(body.size() != 3 || !(body.getFirst() instanceof VarInsnNode self)
+                    || self.getOpcode() != ALOAD || self.var != 0
+                    || !(body.get(1) instanceof FieldInsnNode field) || field.getOpcode() != GETFIELD
+                    || !field.owner.equals(id.owner()) || !call.desc.equals("()" + field.desc)
+                    || body.getLast().getOpcode() != Type.getType(field.desc).getOpcode(IRETURN)
+                    || program.classes().get(field.owner).fields.stream().noneMatch(
+                            f -> f.name.equals(field.name) && f.desc.equals(field.desc))
+                    || program.bindings().field(field.owner, field.name, field.desc) != null) return false;
+            getters.put(call, "static_cast<" + names.className(field.owner) + "*>(%s)->"
+                    + names.field(field.owner, field.name, field.desc) + ".get()");
+        }
+        operations.putAll(getters);
+        return true;
     }
 
     // The view factory must do nothing except new EntryCursor(this.outer).

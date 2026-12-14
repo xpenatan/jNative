@@ -34,6 +34,8 @@ class ArrayLengthViewsTest {
         var generated = builder.generate();
         String cpp = ProcessHarness.generatedClassSource(generated.request().generatedSourcesDirectory(), "ArrayLengthViews");
         assertTrue(cpp.contains("values_elements.length()"), cpp);
+        if(buildType == BuildType.RELEASE)
+            assertTrue(cpp.contains("items_elements.length()"), cpp);
         assertEquals(buildType == BuildType.RELEASE, cpp.contains(".address_unchecked("), cpp);
         var result = builder.compile(generated);
         assertEquals(expected, ProcessHarness.run(temporary, List.of(result.executable().toString()),

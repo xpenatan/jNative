@@ -97,6 +97,17 @@ class DispatchHandoffRootsTest {
                         detached = new Object[]{new Detaching()};
                         if (arrayHashes(detached) != 37 || detached[0] != null) throw new AssertionError();
                         detached = null;
+                        Object[] mixed = new Object[130];
+                        for (int i = 0; i < mixed.length; ++i) mixed[i] = fast;
+                        mixed[63] = new String("abc");
+                        mixed[64] = new Key(11);
+                        if (arrayHashes(mixed) != 128 * 7 + 96354 + 11) throw new AssertionError();
+                        mixed[64] = new Throwing();
+                        try { arrayHashes(mixed); throw new AssertionError(); }
+                        catch (IllegalArgumentException expected) { }
+                        mixed[64] = null;
+                        try { arrayHashes(mixed); throw new AssertionError(); }
+                        catch (NullPointerException expected) { }
                         System.out.println("handoff-roots-ok");
                     }
                 }
@@ -113,6 +124,8 @@ class DispatchHandoffRootsTest {
         String cpp = Files.readString(generated.resolve("classes/Handoff.cpp"));
         String support = Files.readString(generated.resolve("runtime_support.cpp"));
         assertTrue(support.contains("::jnative::try_object_hash(&result, receiver)"), support);
+        String inline = Files.readString(generated.resolve("java_inline.hpp"));
+        assertTrue((cpp + inline).contains("::jnative::loop_hash_code("), inline);
         assertTrue(cpp.contains("::jnative::poll_with_roots("), cpp);
         Path launcher = generated.resolve("launcher.cpp");
         String probe = """

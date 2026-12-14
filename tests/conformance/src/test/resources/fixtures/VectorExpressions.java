@@ -26,6 +26,45 @@ public class VectorExpressions {
         }
     }
 
+    static int repeated(float[] x, float[] y, float[] delta, int rounds) {
+        int r = 0, i = -1;
+        for (; r < rounds; ++r)
+            for (i = 0; i < x.length; ++i) {
+                x[i] += delta[i];
+                y[i] += x[i] * delta[i];
+            }
+        return r * 31 + i;
+    }
+
+    static void changing(float[] x, float[] delta, int rounds) {
+        for (int r = 0; r < rounds; ++r) {
+            for (int i = 0; i < x.length; ++i) x[i] += delta[i];
+            delta[0] += 1.0f;
+        }
+    }
+
+    private final float[] updates, totals, deltas, shortOutput;
+
+    void repeatChecks(int rounds) {
+        float[] x = updates, y = totals, delta = deltas;
+        int size = x.length;
+        for (int i = 0; i < size; ++i) {
+            x[i] = (i & 1) == 0 ? -0.0f : 16777216.0f;
+            delta[i] = i * 0.1f;
+        }
+        int hash = repeated(x, y, delta, rounds);
+        hash += repeated(x, x, delta, rounds);
+        hash += repeated(x, y, x, rounds);
+        if (size > 0) {
+            changing(x, delta, rounds);
+            try { repeated(x, shortOutput, delta, rounds); }
+            catch (ArrayIndexOutOfBoundsException expected) { hash++; }
+        }
+        for (float value : x) hash = hash * 31 + Float.floatToIntBits(value);
+        for (float value : y) hash = hash * 31 + Float.floatToIntBits(value);
+        System.out.println(hash);
+    }
+
     static void dependent(float[] x, int end) {
         for (int i = 1; i < end; ++i) x[i] += x[i - 1];
     }
@@ -93,6 +132,10 @@ public class VectorExpressions {
     private final float[] out;
 
     VectorExpressions(int size) {
+        updates = new float[size];
+        totals = new float[size];
+        deltas = new float[size];
+        shortOutput = new float[size > 0 ? size - 1 : 0];
         out = new float[size];
         weights[0] = 1.0000001f;
         weights[1] = -1f;
@@ -136,6 +179,8 @@ public class VectorExpressions {
     }
 
     public static void main(String[] args) {
+        for (int size : new int[] {0, 1, 4, 15, 16, 64, 65, 132})
+            for (int rounds : new int[] {-1, 0, 1, 3, 4, 5, 8, 11}) new VectorExpressions(size).repeatChecks(rounds);
         for (float value : new float[] {-0.0f, Float.MIN_VALUE, 1.25f, Float.NaN, Float.NEGATIVE_INFINITY}) {
             System.out.println(Float.floatToIntBits(unbox(value)));
             System.out.println(Double.doubleToLongBits(unboxDouble(value)));

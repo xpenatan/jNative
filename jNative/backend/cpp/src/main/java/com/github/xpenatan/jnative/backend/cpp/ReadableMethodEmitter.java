@@ -44,6 +44,7 @@ final class ReadableMethodEmitter {
     private final Map<AbstractInsnNode, String> loopArrays = new LinkedHashMap<>();
     private final List<String> loopArrayDeclarations = new ArrayList<>();
     private final Map<MethodInsnNode, String> entryOperations = new IdentityHashMap<>();
+    private final Set<MethodInsnNode> loopHashes = new HashSet<>();
     private final Map<AbstractInsnNode, Expr> checkedReferenceStores = new IdentityHashMap<>();
     private final Map<AbstractInsnNode, Integer> positions = new IdentityHashMap<>();
     private final Map<Integer, Integer> lines = new HashMap<>();
@@ -1070,7 +1071,7 @@ final class ReadableMethodEmitter {
             starts.add(positions.get(handler.handler));
         }
         if(!request.stackTraces().javaFrames() && method.bytecode().tryCatchBlocks.isEmpty())
-            LocalEntryIteration.plan(program, method, backend, names, instructions, starts, usedNames,
+            LocalEntryIteration.plan(program, method, backend, names, instructions, positions, starts, usedNames,
                     entryCursors, entryOperations);
         var points = new ArrayList<>(starts);
         for(int i = 0; i < points.size(); ++i) {
@@ -1659,8 +1660,13 @@ final class ReadableMethodEmitter {
                                 List.of(array),
                                 v -> {
                                     ArrayViewKey key = cachedArrayView(array);
-                                    return arrayLengths.containsKey(key) ? arrayLengths.get(key)
-                                            : "::jnative::array_length(" + v.getFirst() + ")";
+                                    if(arrayLengths.containsKey(key)) return arrayLengths.get(key);
+                                    // The field load already evaluated the receiver
+                                    // and any class initialization. Read the cached
+                                    // length, retaining the null-array exception here.
+                                    if(key != null && key.field != null && key.stableReference
+                                            && !array.canonical().inline) return arrayViews.get(key) + ".length()";
+                                    return "::jnative::array_length(" + v.getFirst() + ")";
                                 },
                                 JavaEffects.CHECK));
                 stack.getLast().expression.arrayLength = true;
@@ -2148,6 +2154,7 @@ final class ReadableMethodEmitter {
                             String self = isStatic ? null : rendered.getFirst();
                             String cursor = entryOperations.get(call);
                             if(cursor != null) return cursor.formatted(self);
+                            if(loopHashes.contains(call)) return "::jnative::loop_hash_code(" + self + ")";
                             List<String> values =
                                     rendered.subList(isStatic ? 0 : 1, rendered.size());
                             if(activeBuffer != null && activeBuffer.call == call)
@@ -3315,6 +3322,12 @@ final class ReadableMethodEmitter {
                     }
                     int work = backend.boundedCallWork(method.id(), call);
                     if(work == 0) work = backend.cooperativeCallWork(method.id(), call);
+                    if(work == 0 && backend.selectLoopHash(call)) {
+                        // The dispatcher accepts at most 32 operations per
+                        // leaf. Charge for the type switch and hash attempt too.
+                        loopHashes.add(call);
+                        work = 40;
+                    }
                     if(work == 0 || (count += work) > 256) return false;
                     continue;
                 }
@@ -4506,6 +4519,8 @@ final class ReadableMethodEmitter {
             // A complete direct transfer is bounded, just like the bulk
             // array helpers. Other Java bodies retain their 64-step budget.
             long span = transfer == null ? 64 * guard.step : 1024;
+            if(headerUpdate && !initialTestSatisfied && !publishAtPoll)
+                out.repeatPointwiseFloats(loop, counted, guard, indent);
             out.line(indent, initialTestSatisfied ? "do {"
                     : "while (" + loop.header.condition(invert) + ") {");
             if(publishAtPoll) out.pollWithRoots(indent + 1);
@@ -4905,8 +4920,15 @@ final class ReadableMethodEmitter {
         Map<Block, Integer> pending = new LinkedHashMap<>();
         for(Block member : loop.members) {
             if(member == loop.header) continue;
-            if((member.endKind != End.JUMP && member.endKind != End.IF)
-                    || !member.transfers.isEmpty()) return null;
+            if(member.endKind != End.JUMP && member.endKind != End.IF) return null;
+            // A ternary can carry a primitive result to a forward join on
+            // the operand stack. EDGE uses are already scanned in steps.
+            // Their shared destinations have no affine value, so indexes
+            // and increments depending on them retain checked execution.
+            if(member.transfers.containsKey(loop.header)) return null;
+            for(var copies : member.transfers.values())
+                for(Step copy : copies)
+                    if(reference(copy.value.type)) return null;
             pending.put(member, 0);
         }
         for(Block member : pending.keySet()) {
@@ -5184,32 +5206,97 @@ final class ReadableMethodEmitter {
         // Every access uses the same induction variable. Even if two arrays
         // alias, distinct iterations cannot touch each other's elements.
         // Preserve the original load/store order within each group of lanes.
-        private void writePointwiseFloats(Loop loop, CountedLoop counted, LoopGuard guard, String end, int indent) {
+        private VectorBody pointwiseBody(Loop loop, CountedLoop counted, LoopGuard guard,
+                                         Map<String, String> staged) {
             if(guard.condition == null || guard.step != 1 || loop.members.size() != 2
-                    || counted.update.local != guard.counter || activeBuffer != null) return;
+                    || counted.update.local != guard.counter || activeBuffer != null) return null;
             Block body = loop.header.yes == loop.exit ? loop.header.no : loop.header.yes;
             List<Step> steps = body.steps;
-            if(steps.size() < 2 || steps.size() > 32 || steps.getLast() != counted.update) return;
+            if(steps.size() < 2 || steps.size() > 32 || steps.getLast() != counted.update) return null;
             VectorBody vector = new VectorBody(guard, true);
+            vector.staged = staged;
             for(Step step : steps.subList(0, steps.size() - 1)) {
                 if(step.kind == Kind.LET && !step.value.shared) {
                     String load = vector.operand(step.expression);
-                    if(load == null) return;
+                    if(load == null) return null;
                     vector.lines.add("const auto " + step.value.name + " = " + load + ";");
                     vector.loads.put(step.value.canonical(), step.value.name);
                 } else if(step.kind == Kind.EFFECT && step.expression.arrayStore) {
                     String target = vector.address(step.expression);
-                    if(target == null) return;
+                    if(target == null) return null;
                     String value = vector.operand(step.expression.values.get(2));
-                    if(value == null) return;
-                    vector.lines.add("(" + value + ").store(" + target + ");");
-                } else return;
+                    if(value == null) return null;
+                    if(staged.isEmpty()) vector.lines.add("(" + value + ").store(" + target + ");");
+                    else {
+                        vector.outputs.add(vector.destination);
+                        vector.lines.add(staged.get(vector.destination) + " = " + value + ";");
+                    }
+                } else return null;
             }
-            if(vector.destination == null || vector.inputs.isEmpty()) return;
+            return vector.destination == null || vector.inputs.isEmpty() ? null : vector;
+        }
+
+        private void writePointwiseFloats(Loop loop, CountedLoop counted, LoopGuard guard, String end, int indent) {
+            var vector = pointwiseBody(loop, counted, guard, Map.of());
+            if(vector == null) return;
             String i = guard.counter.read();
-            line(indent, "JNATIVE_UNROLL_POINTWISE");
             line(indent, "for (; " + end + " - " + i + " >= 4; " + i + " += 4) {");
             for(String statement : vector.lines) line(indent + 1, statement);
+            line(indent, "}");
+        }
+
+        // Four consecutive passes over distinct, confined float arrays can
+        // keep the same lanes in registers. Each lane executes the original
+        // operations in order. Require an outer loop with only the inner
+        // counter reset and its own increment besides the traversal.
+        private void repeatPointwiseFloats(Loop loop, CountedLoop counted, LoopGuard guard, int indent) {
+            if(polledParent == null || !counterInHeader || activeCounter == null
+                    || activeCounter.update.expression.incrementAmount != 1
+                    || guard.arrays.size() < 2 || guard.arrays.size() > 4
+                    || !backend.singleEntryThread() || !polledBeforeVector(loop)) return;
+            var plan = loopRangePlans.get(loop);
+            if(plan == null || plan.inclusive || plan.lengthArray == null) return;
+            Block parent = polledParent.header;
+            Block reset = parent.yes == polledParent.exit ? parent.no : parent.yes;
+            Local round = activeCounter.update.local;
+            Expr condition = parent.condition.expression;
+            Expr limit = inlined(condition.values.getLast());
+            if(!reads(condition.values.getFirst(), round) || limit == null || limit.directLocal == null
+                    || limit.directLocal == round || limit.directLocal == guard.counter || round == guard.counter
+                    || reset.endKind != End.JUMP || reset.yes != loop.header || reset.end - reset.start != 2
+                    || instructions.get(reset.start).getOpcode() != ICONST_0
+                    || !(instructions.get(reset.start + 1) instanceof VarInsnNode index)
+                    || index.getOpcode() != ISTORE || local(index) != guard.counter
+                    || loop.exit.endKind != End.JUMP || loop.exit.yes != parent
+                    || loop.exit.steps.size() != 1 || loop.exit.steps.getFirst() != activeCounter.update) return;
+            Map<String, String> staged = new LinkedHashMap<>();
+            for(var key : guard.arrays) {
+                if(!key.confined || key.local == null || !"float".equals(key.element)) return;
+                String view = arrayViews.get(key);
+                staged.put(view, name(view + "_lanes"));
+            }
+            var vector = pointwiseBody(loop, counted, guard, staged);
+            if(vector == null) return;
+            var checks = new ArrayList<String>();
+            checks.add("static_cast<std::int64_t>(" + limit.directLocal.read() + ") - " + round.read() + " >= 4");
+            checks.add("(" + guard.end + " & 3) == 0");
+            var views = List.copyOf(staged.keySet());
+            for(int a = 0; a < views.size(); ++a)
+                for(int b = 0; b < a; ++b)
+                    checks.add(views.get(a) + ".object() != " + views.get(b) + ".object()");
+            line(indent, "if (" + String.join(" &&\n" + "    ".repeat(indent + 1), checks) + ") {");
+            String i = guard.counter.read(), pass = name("pass");
+            line(indent + 1, "for (; " + i + " < " + guard.end + "; " + i + " += 4) {");
+            line(indent + 2, "if ((" + i + " & 15) == 0) loop_safepoints.poll();");
+            staged.forEach((view, lanes) -> line(indent + 2, "auto " + lanes
+                    + " = ::jnative::Float4::load(" + view + ".address_unchecked(" + i + "));"));
+            line(indent + 2, "for (int " + pass + " = 0; " + pass + " < 4; ++" + pass + ") {");
+            for(String statement : vector.lines) line(indent + 3, statement);
+            line(indent + 2, "}");
+            for(String view : vector.outputs)
+                line(indent + 2, staged.get(view) + ".store(" + view + ".address_unchecked(" + i + "));");
+            line(indent + 1, "}");
+            line(indent + 1, round.name + " += 3;");
             line(indent, "}");
         }
 
@@ -5269,6 +5356,8 @@ final class ReadableMethodEmitter {
             final Map<Value, String> loads = new IdentityHashMap<>();
             final Map<Local, String> temporaries = new IdentityHashMap<>();
             final Set<String> inputs = new LinkedHashSet<>();
+            final Set<String> outputs = new LinkedHashSet<>();
+            Map<String, String> staged = Map.of();
             final List<String> lines = new ArrayList<>();
             String destination;
 
@@ -5348,6 +5437,7 @@ final class ReadableMethodEmitter {
                     return stride == 1 ? address : null;
                 }
                 inputs.add(view);
+                if(!staged.isEmpty()) return staged.get(view);
                 if(integer) return stride == 1 ? "::jnative::Int4::load(" + address + ")" : null;
                 if(stride == 0) return "::jnative::Float4::broadcast(" + view + ".get_unchecked(" + index + "))";
                 return stride == 1 ? "::jnative::Float4::load(" + address + ")" : null;
@@ -6150,8 +6240,36 @@ final class ReadableMethodEmitter {
             String index = counted.update.local.name;
             String remaining = "static_cast<std::int64_t>(" + limit.code() + ") - " + index
                     + (headerUpdate ? " - 1" : "");
-            line(indent, index + " += ::jnative::repeat_list_append(static_cast<" + names.className(target.owner())
-                    + "*>(" + local(list).read() + "), " + remaining + ");");
+            String receiver = "static_cast<" + names.className(target.owner()) + "*>(" + local(list).read() + ")";
+            var grow = new MethodId(target.owner(), "grow", "(I)V");
+            if(headerUpdate && program.methods().containsKey(grow) && newDefaultList(loop, list, counted)) {
+                // First add has succeeded. Reserve only for a newly constructed
+                // default list. The limit is evaluated in the original loop.
+                String capacity = name("append_capacity");
+                line(indent, "if (" + index + " == 0) {");
+                line(indent + 1, "const auto " + capacity + " = ::jnative::repeated_append_capacity(" + limit.code() + ");");
+                line(indent + 1, "if (" + capacity + ") " + receiver + "->" + names.method(grow) + "(" + capacity + ");");
+                line(indent, "}");
+            }
+            line(indent, index + " += ::jnative::repeat_list_append(" + receiver + ", " + remaining + ");");
+        }
+
+        private boolean newDefaultList(Loop loop, VarInsnNode list, CountedLoop counted) {
+            if(loop.entries.size() != 1) return false;
+            Block entry = loop.entries.getFirst();
+            int start = entry.end - 6;
+            return entry.endKind == End.JUMP && entry.yes == loop.header && start >= entry.start
+                    && instructions.get(start) instanceof TypeInsnNode allocation
+                    && allocation.getOpcode() == NEW && allocation.desc.equals("java/util/ArrayList")
+                    && instructions.get(start + 1).getOpcode() == DUP
+                    && instructions.get(start + 2) instanceof MethodInsnNode init
+                    && init.getOpcode() == INVOKESPECIAL && init.owner.equals(allocation.desc)
+                    && init.name.equals("<init>") && init.desc.equals("()V")
+                    && instructions.get(start + 3) instanceof VarInsnNode store
+                    && store.getOpcode() == ASTORE && store.var == list.var
+                    && instructions.get(start + 4).getOpcode() == ICONST_0
+                    && instructions.get(start + 5) instanceof VarInsnNode index
+                    && index.getOpcode() == ISTORE && local(index) == counted.update.local;
         }
 
         // A checked loop with a literal bound can poll once before its

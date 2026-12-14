@@ -12,14 +12,6 @@
 #define JNATIVE_FORCEINLINE inline
 #endif
 
-// On ARM64 expose independent NEON loads and additions within one poll
-// interval. The emitter applies this only to proven pointwise float loops.
-#if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
-#define JNATIVE_UNROLL_POINTWISE _Pragma("GCC unroll 4")
-#else
-#define JNATIVE_UNROLL_POINTWISE
-#endif
-
 // Generated internal entries are called only within their owning translation unit.
 // Other compilers keep ordinary linkage rather than requiring inline body visibility.
 #if defined(_MSC_VER)

@@ -2,6 +2,17 @@ public class ArrayLengthViews {
     static int ticks;
     static Object[] changing;
     static volatile boolean done;
+    static final class Holder {
+        final Key[] items;
+        Holder(Key[] items) { this.items = items; }
+    }
+    static int finalField(Holder holder, int rounds) {
+        int total = 0;
+        for (int r = 0; r < rounds; ++r)
+            for (int i = 0; i < holder.items.length; ++i)
+                total += holder.items[i].number;
+        return total;
+    }
     static class Key {
         final int number;
         Key(int number) { this.number = number; }
@@ -95,6 +106,11 @@ public class ArrayLengthViews {
         System.out.println(fields(new Key[0], 0, 1));
         Key[] keys = new Key[130];
         for (int i = 0; i < keys.length; i++) keys[i] = new Key(i + 1);
+        System.out.println(finalField(null, 0) + finalField(new Holder(keys), 3));
+        try { finalField(null, 1); }
+        catch (NullPointerException expected) { System.out.println("no holder"); }
+        try { finalField(new Holder(null), 1); }
+        catch (NullPointerException expected) { System.out.println("no items"); }
         System.out.println(fields(keys, 130, 1));
         System.out.println(fields(keys, Integer.MAX_VALUE, 1));
         System.out.println(fields(keys, 65, 2));
