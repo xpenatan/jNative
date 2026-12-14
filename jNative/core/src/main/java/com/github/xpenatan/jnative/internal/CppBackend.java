@@ -201,10 +201,10 @@ public final class CppBackend implements NativeBackend {
             for(String source : runtimeSources)
                 sourceList.append("    \"runtime/").append(source).append("\"\n");
             sourceList.append(")\n");
-            boolean ownedReferences = emitter.singleEntryThread() && request.exportClasses().isEmpty()
+            boolean singleMutator = emitter.singleEntryThread() && request.exportClasses().isEmpty()
                     && request.nativeOptions().files().isEmpty() && request.reflection().isEmpty();
-            sourceList.append("set(JNATIVE_OWNED_REFERENCE_ARRAYS ")
-                    .append(ownedReferences ? "ON" : "OFF").append(")\n");
+            sourceList.append("set(JNATIVE_SINGLE_MUTATOR ")
+                    .append(singleMutator ? "ON" : "OFF").append(")\n");
             sourceList
                     .append("set(JNATIVE_NEEDS_ZLIB ")
                     .append(

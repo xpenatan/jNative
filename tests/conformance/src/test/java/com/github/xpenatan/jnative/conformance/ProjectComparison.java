@@ -46,6 +46,7 @@ public final class ProjectComparison {
         calibrationOptions.setProperty("calibration.enabled", System.getProperty("jnative.comparison.calibrate", "true"));
         calibrationOptions.setProperty("calibration.targetMillis", System.getProperty("jnative.comparison.targetMillis", "100"));
         calibrationOptions.setProperty("calibration.maxSampleMillis", System.getProperty("jnative.comparison.maxSampleMillis", "2000"));
+        calibrationOptions.setProperty("calibration.maxBatchMillis", System.getProperty("jnative.comparison.maxBatchMillis", "0"));
         calibrationOptions.setProperty("calibration.maxSetupMiB", System.getProperty("jnative.comparison.maxSetupMiB", "64"));
         BenchmarkCalibration.from(calibrationOptions);
         Path cppSource = Path.of(args[4]).resolve(definition.cppSource()).toAbsolutePath().normalize();

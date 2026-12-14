@@ -5,8 +5,9 @@ import java.util.concurrent.TimeUnit;
 
 /** Chooses identical repeated work for every implementation, with explicit limits. */
 record BenchmarkCalibration(boolean enabled, long targetNanos, long maximumNanos,
-                            long setupBytes, int maximumAttempts) {
+                            long setupBytes, int maximumAttempts, long batchBudgetNanos) {
     static final int MAXIMUM_ROUNDS = 1_000_000_000;
+    static final int MAXIMUM_BATCH = 5000;
 
     record Limit(int rounds, String reason) {
     }
@@ -21,6 +22,8 @@ record BenchmarkCalibration(boolean enabled, long targetNanos, long maximumNanos
             throw new IllegalArgumentException("Calibration maxSetupMiB must be between 1 and 4096");
         if(maximumAttempts < 1 || maximumAttempts > 12)
             throw new IllegalArgumentException("Calibration maxAttempts must be between 1 and 12");
+        if(batchBudgetNanos != 0 && (batchBudgetNanos < maximumNanos || batchBudgetNanos > 120_000_000_000L))
+            throw new IllegalArgumentException("maxBatchMillis must be zero or between maxSampleMillis and 120000");
     }
 
     static BenchmarkCalibration from(Properties configuration) {
@@ -31,13 +34,24 @@ record BenchmarkCalibration(boolean enabled, long targetNanos, long maximumNanos
                 Math.multiplyExact(Long.parseLong(configuration.getProperty("calibration.targetMillis", "100")), 1_000_000),
                 Math.multiplyExact(Long.parseLong(configuration.getProperty("calibration.maxSampleMillis", "2000")), 1_000_000),
                 Math.multiplyExact(Long.parseLong(configuration.getProperty("calibration.maxSetupMiB", "64")), 1024 * 1024),
-                Integer.parseInt(configuration.getProperty("calibration.maxAttempts", "6")));
+                Integer.parseInt(configuration.getProperty("calibration.maxAttempts", "6")),
+                Math.multiplyExact(Long.parseLong(configuration.getProperty("calibration.maxBatchMillis", "0")), 1_000_000));
+    }
+
+    // A batch repeats complete, independently timed samples. Do not enlarge a
+    // cold input, the sequence domain or the number of GC requests per sample.
+    int batchSize(double fastestNanos, double slowestNanos) {
+        if(batchBudgetNanos == 0 || fastestNanos >= targetNanos) return 1;
+        int desired = (int)Math.ceil(1.25 * targetNanos / fastestNanos);
+        int affordable = (int)Math.floor(0.85 * batchBudgetNanos / slowestNanos);
+        return Math.max(1, Math.min(MAXIMUM_BATCH, Math.min(desired, affordable)));
     }
 
     long processTimeoutSeconds(int samples) {
         // Every executable runs three warmups before the requested samples.
         // Preserve the normal two-minute timeout and allow for process setup.
-        return Math.max(120, 40 + TimeUnit.NANOSECONDS.toSeconds(maximumNanos * (3 + samples)));
+        long measured = Math.max(maximumNanos, batchBudgetNanos) * samples;
+        return Math.max(120, 40 + TimeUnit.NANOSECONDS.toSeconds(maximumNanos * 3 + measured));
     }
 
     Limit limit(String suite, String operation, int size) {

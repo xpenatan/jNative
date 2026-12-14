@@ -107,7 +107,29 @@ public class LocalArrayReuse {
         return last;
     }
 
+    static void rowCopies() {
+        float[][] rows = new float[65][65];
+        float[] output = new float[66];
+        for (int width = 0; width <= 64; ++width) {
+            float[] row = rows[width];
+            for (int i = 0; i <= width; ++i) row[i] = width + i;
+            row[0] = -0.0f;
+            System.arraycopy(row, 0, output, 1, width);
+            if (output[0] != 0 || output[width + 1] != 0) throw new AssertionError();
+            for (int i = 0; i < width; ++i)
+                if (Float.floatToRawIntBits(output[i + 1]) != Float.floatToRawIntBits(row[i]))
+                    throw new AssertionError();
+        }
+        System.arraycopy(output, 1, output, 2, 64);
+        System.out.println(output[65]);
+        try {
+            System.arraycopy(rows[0], 0, output, 3, 64);
+            throw new AssertionError();
+        } catch (ArrayIndexOutOfBoundsException expected) { }
+    }
+
     public static void main(String[] args) {
+        rowCopies();
         int[] sizes = {0, 0, 1, 1, 256, 256, 4096, 4096, 20000, 20000};
         System.out.println(numbers(sizes) + references(sizes) + local(4) + varying(8));
         try {

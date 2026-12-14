@@ -63,11 +63,17 @@ public:
     const RuntimeKind runtime_kind;
     bool marked = false;
 private:
+    friend class Tracer;
+    bool trace_leaf_ = false;
     std::uint32_t generated_type_id_ = 0;
 protected:
     // Shell construction finishes before Java constructors or managed publication.
     // Each derived shell replaces the base ID with its actual Java class.
     void set_type_id(std::uint32_t value) { generated_type_id_ = value; }
+    void set_leaf_type_id(std::uint32_t value) {
+        generated_type_id_ = value;
+        trace_leaf_ = true;
+    }
 public:
     explicit Object(char array_kind = 0, RuntimeKind runtime_kind = RuntimeKind::object);
     static void* operator new(std::size_t bytes) { return managed_allocate(bytes); }
@@ -85,7 +91,8 @@ public:
 JNATIVE_FORCEINLINE void Tracer::visit(Object* object) {
     if (object && !object->marked) {
         object->marked = true;
-        work_.push_back(object);
+        // A final class with no outgoing managed edges is fully marked now.
+        if (!object->trace_leaf_) work_.push_back(object);
     }
 }
 
@@ -292,6 +299,12 @@ private:
         const auto total_bytes = thread->queued_bytes.load(std::memory_order_relaxed) + bytes;
         thread->queued_allocations.store(count, std::memory_order_relaxed);
         thread->queued_bytes.store(total_bytes, std::memory_order_relaxed);
+#if defined(JNATIVE_SINGLE_MUTATOR) && JNATIVE_SINGLE_MUTATOR
+        // The first mutator checks these exact counters before every allocation.
+        // Collection consumes them directly and detach flushes the whole suffix.
+        // A later attachment can inherit pressure from the detached mutator.
+        if (!shared_allocation_pressure_.load(std::memory_order_relaxed)) return;
+#endif
         const auto pending = count - thread->reported_allocations;
         if (pending == 64 || threshold_.load(std::memory_order_relaxed) < 64) {
             allocations_.fetch_add(pending, std::memory_order_relaxed);
@@ -340,6 +353,17 @@ public:
     explicit LoopSafepoint(Heap& heap) : heap_(heap) { heap_.poll_if_requested(); }
     void poll() {
         if (heap_.collection_requested_.load(std::memory_order_acquire)) heap_.poll();
+    }
+    // The range guard has proved that the limit and last update fit a
+    // Java int. Only a second mutator can request collection mid-span.
+    static std::int32_t chunk_end(std::int32_t current, std::int64_t span, std::int64_t limit) {
+#if defined(JNATIVE_SINGLE_MUTATOR) && JNATIVE_SINGLE_MUTATOR
+        (void)current;
+        (void)span;
+        return static_cast<std::int32_t>(limit);
+#else
+        return static_cast<std::int32_t>(std::min(current + span, limit));
+#endif
     }
 };
 
@@ -1432,7 +1456,7 @@ template<class T> void confined_array_set(Object* object, std::int32_t index, T 
     ConfinedArrayView<T>(object).set(index, value);
 }
 struct ReferenceArray final : Array {
-#if defined(JNATIVE_OWNED_REFERENCE_ARRAYS) && JNATIVE_OWNED_REFERENCE_ARRAYS
+#if defined(JNATIVE_SINGLE_MUTATOR) && JNATIVE_SINGLE_MUTATOR
     // The compiler has excluded worker access and native entry points.
     // GC still traces each slot while the mutator is stopped.
     using Field = OwnedField<Object*>;

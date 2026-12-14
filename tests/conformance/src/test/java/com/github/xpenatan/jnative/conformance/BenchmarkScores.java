@@ -71,6 +71,7 @@ public final class BenchmarkScores {
 
     record Case(String suite, String operation, int size, int rounds) {
         String key() { return suite + ":" + operation + ":" + size; }
+        String batchProperty() { return "batch." + suite + "." + operation + "." + size; }
         List<String> arguments(int count) {
             return List.of(operation, "" + size, "" + rounds, "" + count);
         }
@@ -126,7 +127,8 @@ public final class BenchmarkScores {
                 + "\nOS=" + System.getProperty("os.name") + " " + System.getProperty("os.version")
                 + "\nArchitecture=" + System.getProperty("os.arch")
                 + "\nJava=" + System.getProperty("java.runtime.version")
-                + "\nProcessesPerVariant=" + pairs + "\nWarmups=3\nSamplesPerProcess=" + SAMPLES
+                + "\nProcessesPerVariant=" + pairs + "\nWarmups=3\nMeasurementsPerProcess=" + SAMPLES
+                + "\nMaximumBatchMillis=" + calibration.batchBudgetNanos() / 1_000_000
                 + "\nCalibration=" + calibration.enabled() + "\nTargetSampleMillis=" + calibration.targetNanos() / 1_000_000
                 + "\nMaximumPilotSampleMillis=" + calibration.maximumNanos() / 1_000_000
                 + "\nRoundScaledSetupBudgetMiB=" + calibration.setupBytes() / (1024 * 1024)
@@ -501,6 +503,7 @@ public final class BenchmarkScores {
                 Files.writeString(output.resolve("calibration.csv"), calibrationRows);
                 var decision = calibration.next(work.rounds(), fastest, slowest,
                         calibration.limit(work.suite(), work.operation(), work.size()));
+                config.setProperty(work.batchProperty(), Integer.toString(calibration.batchSize(fastest, slowest)));
                 if(!decision.repeat()) {
                     reason = decision.reason();
                     break;
@@ -584,15 +587,33 @@ public final class BenchmarkScores {
             throw new IOException("Benchmark process failed: " + result.exitCode() + " " + result.error());
     }
 
+    private int batchSize(Case work) {
+        int batch = Integer.parseInt(config.getProperty(work.batchProperty(), "1"));
+        if(batch < 1 || batch > BenchmarkCalibration.MAXIMUM_BATCH || batch > 1 && calibration.batchBudgetNanos() == 0)
+            throw new IllegalArgumentException("Invalid sample batch for " + work.key());
+        return batch;
+    }
+
+    static double[] measurements(double[] readings, int batch) {
+        if(batch < 1 || readings.length == 0 || readings.length % batch != 0)
+            throw new IllegalArgumentException("Incomplete measurement batch");
+        if(batch == 1) return readings;
+        var totals = new double[readings.length / batch];
+        for(int i = 0; i < readings.length; i++) totals[i / batch] += readings[i];
+        return totals;
+    }
+
     private void measure(Case work) throws Exception {
+        int batch = batchSize(work);
+        int count = SAMPLES * batch;
         var variants = variants(work);
         for (int pair = 1; pair <= pairs; pair++) {
             var order = new ArrayList<>(variants);
             if (pair % 2 == 0) Collections.reverse(order);
             for (String variant : order) {
-                Result result = execute(executables.get(work.suite()).get(variant), work.arguments(SAMPLES),
+                Result result = execute(executables.get(work.suite()).get(variant), work.arguments(count),
                         work.suite() + "-" + work.operation() + "-" + work.size() + "-" + pair + "-" + variant);
-                for(Reading reading : checkedReadings(result, work, SAMPLES))
+                for(Reading reading : checkedReadings(result, work, count))
                     samples.add(new Sample(work, variant, pair, reading.nanos(), reading.checksum()));
             }
         }
@@ -602,7 +623,7 @@ public final class BenchmarkScores {
                 int trial = pair;
                 double[] values = samples.stream().filter(s -> s.work().equals(work) && s.variant().equals(variant) && s.pair() == trial)
                         .mapToDouble(Sample::nanos).toArray();
-                medians.add(median(values));
+                medians.add(median(measurements(values, batch)));
             }
             double[] values = medians.stream().mapToDouble(Double::doubleValue).sorted().toArray();
             summaries.add(new Summary(work, variant, median(values), values[0], values[values.length - 1]));
@@ -635,11 +656,11 @@ public final class BenchmarkScores {
             raw.append(csv(work.suite(), work.operation(), work.size(), work.rounds(), sample.variant(), sample.pair(), sample.nanos(), sample.checksum()));
         }
         Files.writeString(output.resolve("samples.csv"), raw);
-        var table = new StringBuilder("Suite,Operation,Size,Rounds,Variant,MedianNs,MinimumNs,MaximumNs\n");
+        var table = new StringBuilder("Suite,Operation,Size,Rounds,Variant,MedianNs,MinimumNs,MaximumNs,SamplesPerMeasurement\n");
         for (Summary row : summaries) {
             Case work = row.work();
             table.append(csv(work.suite(), work.operation(), work.size(), work.rounds(), row.variant(), row.median(),
-                    row.minimum(), row.maximum()));
+                    row.minimum(), row.maximum(), batchSize(work)));
         }
         Files.writeString(output.resolve("summary.csv"), table);
     }
@@ -649,7 +670,7 @@ public final class BenchmarkScores {
     }
 
     private void writeComparisons() throws IOException {
-        var timings = new StringBuilder("Suite,Operation,Size,Rounds,jNativeMs,PreviousJNativeMs,GraalVMMs,CppMs,CppStackMs,CppSmallMs,CppSmall32Ms,jNativeTimeChangePercent,TargetSampleMs,DurationStatus\n");
+        var timings = new StringBuilder("Suite,Operation,Size,Rounds,jNativeMs,PreviousJNativeMs,GraalVMMs,CppMs,CppStackMs,CppSmallMs,CppSmall32Ms,jNativeTimeChangePercent,TargetSampleMs,DurationStatus,SamplesPerMeasurement\n");
         for (Summary current : summaries) {
             if (!current.variant().equals("jNative")) continue;
             Case work = current.work();
@@ -662,6 +683,7 @@ public final class BenchmarkScores {
             columns.add(hasBaseline ? 100 * (current.median() / summary(work, "Baseline").median() - 1) : "");
             columns.add(calibration.targetNanos() / 1e6);
             columns.add(durationStatus(work));
+            columns.add(batchSize(work));
             timings.append(csv(columns.toArray()));
         }
         Files.writeString(output.resolve("timings.csv"), timings);
@@ -670,8 +692,11 @@ public final class BenchmarkScores {
     private String durationStatus(Case work) {
         var observed = summaries.stream().filter(row -> row.work().equals(work)).toList();
         boolean shortSample = observed.stream().anyMatch(row -> row.minimum() < calibration.targetNanos());
-        boolean longSample = observed.stream().anyMatch(row -> row.maximum() > calibration.maximumNanos());
+        int batch = batchSize(work);
+        long budget = batch > 1 ? calibration.batchBudgetNanos() : calibration.maximumNanos();
+        boolean longSample = observed.stream().anyMatch(row -> row.maximum() > budget);
         String status = (shortSample ? "below-target" : "target-met") + (longSample ? ";above-budget" : "");
+        if(batch > 1) status = "batch-" + status + " x" + batch;
         return status + " (" + calibrationReasons.getOrDefault(work, "fixed-rounds") + ")";
     }
 

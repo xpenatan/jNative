@@ -1934,13 +1934,21 @@ public final class CppEmitter implements Opcodes {
                     .append(" {\n");
             for(String nested : names.nestedClasses(node.name))
                 declaration.append("    struct ").append(names.simpleName(nested)).append(";\n");
+            // A native or generated superclass can own edges of its own. Only
+            // final, direct Object subclasses can use the leaf marking path.
+            boolean leaf = (node.access & ACC_FINAL) != 0 && base.equals("::jnative::Object")
+                    && "java/lang/Object".equals(node.superName)
+                    && node.fields.stream().noneMatch(field -> (field.access & ACC_STATIC) == 0
+                            && reference(Type.getType(field.desc)));
             declaration
                     .append("    static constexpr std::uint32_t class_id = ")
                     .append(classIds.get(node.name))
                     .append(";\n")
                     .append("    ")
                     .append(names.simpleName(node.name))
-                    .append("() { ::jnative::Object::set_type_id(class_id); }\n");
+                    .append("() { ::jnative::Object::")
+                    .append(leaf ? "set_leaf_type_id" : "set_type_id")
+                    .append("(class_id); }\n");
             for(FieldNode field : node.fields) {
                 boolean isStatic = (field.access & ACC_STATIC) != 0;
                 declaration.append("    ");
@@ -2866,6 +2874,10 @@ public final class CppEmitter implements Opcodes {
     }
 
     int cooperativeCallWork(MethodId caller, MethodInsnNode call) {
+        // The verified runtime copy handles at most 64 elements without a
+        // poll. Longer copies root both arrays and poll in the runtime. This
+        // permits a loop budget, never elision of roots across a dynamic copy.
+        if(verifiedArraycopy(call)) return 128;
         return methodEffects == null ? 0 : methodEffects.cooperativeCallWork(caller, call);
     }
 

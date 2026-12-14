@@ -92,6 +92,10 @@ class GuardedConstantCopyTest {
                         rows[1][6] = 123.0f;
                         batch.rows(rows, 7);
                         System.out.println(batch.target[13]);
+                        float[][] wide = new float[2][70];
+                        wide[1][69] = 17.0f;
+                        batch.rows(wide, wide[0].length);
+                        System.out.println(batch.target[76]);
                         for (int width : new int[] {0, 3, -1, 8, 70}) {
                             try {
                                 batch.rows(rows, width);
@@ -120,6 +124,7 @@ class GuardedConstantCopyTest {
         String conflicting = methods.get("conflicting");
         assertFalse(conflicting.contains("bounded_primitive_array_copy<float, "), conflicting);
         String rows = methods.get("rows");
+        assertTrue(rows.contains("chunk_end"), rows);
         assertTrue(rows.contains(" == 7)") && rows.contains("bounded_primitive_array_copy<float, 7, 0>"), rows);
         assertTrue(rows.contains("bounded_primitive_array_copy<float>(") && rows.contains("platform_System_arraycopy_"), rows);
 

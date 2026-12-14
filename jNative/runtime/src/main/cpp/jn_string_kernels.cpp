@@ -1,8 +1,11 @@
 #include "jn_string_kernels.hpp"
 #include "jn_classlib_numbers.hpp"
 #include <algorithm>
+#include <cstring>
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <emmintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 namespace jnative {
@@ -117,6 +120,29 @@ const char16_t* search_candidate(const char16_t* text, std::int32_t count,
         if (mask) {
             for (unsigned lane = 0; lane < 8; ++lane)
                 if (mask & (1u << (lane * 2))) return text + lane;
+        }
+        text += 8;
+        count -= 8;
+    }
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+    // char16_t and uint16_t are distinct types. Copying their bytes lets the
+    // compiler use unaligned vector loads without violating aliasing rules.
+    const auto load = [](const char16_t* units) {
+        uint16x8_t result;
+        std::memcpy(&result, units, sizeof(result));
+        return result;
+    };
+    const auto head = vdupq_n_u16(needle[0]);
+    const auto second = vdupq_n_u16(needle[1]);
+    const auto tail = vdupq_n_u16(needle[last]);
+    while (count >= 8) {
+        auto matches = vandq_u16(vceqq_u16(load(text), head), vceqq_u16(load(text + last), tail));
+        if (size > 2) matches = vandq_u16(matches, vceqq_u16(load(text + 1), second));
+        if (vmaxvq_u16(matches)) {
+            std::uint16_t lanes[8];
+            std::memcpy(lanes, &matches, sizeof(lanes));
+            for (unsigned lane = 0; lane < 8; ++lane)
+                if (lanes[lane]) return text + lane;
         }
         text += 8;
         count -= 8;

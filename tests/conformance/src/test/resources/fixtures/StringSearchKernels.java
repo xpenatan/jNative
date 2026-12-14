@@ -65,9 +65,10 @@ public class StringSearchKernels {
         check("\u0000\ud800\udfff\ud800x\udfff\u0000", "\udfff");
         // Every vector lane, chunk edge and final candidate, with a false
         // candidate sharing both anchors before the actual match.
-        for (int padding : new int[]{33, 63, 511, 512, 513, 1023, 1024}) {
+        for (int padding : new int[]{0, 7, 8, 9, 33, 63, 511, 512, 513, 1023, 1024}) {
             for (int lane = 0; lane < 8; lane++) {
                 String pattern = "\udfff\u0000\ud800";
+                check("x".repeat(padding + lane) + "\u0000\ud800\u0000\ud800", "\u0000\ud800");
                 String text = "x".repeat(padding + lane) + "\udfffx\ud800" + pattern;
                 check(text, pattern);
                 check(text, "\udfffx\udfff");

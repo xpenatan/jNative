@@ -4525,9 +4525,16 @@ final class ReadableMethodEmitter {
                     : "while (" + loop.header.condition(invert) + ") {");
             if(publishAtPoll) out.pollWithRoots(indent + 1);
             else out.line(indent + 1, "loop_safepoints.poll();");
-            out.line(indent + 1, "const std::int32_t " + end
-                    + " = static_cast<std::int32_t>(std::min<std::int64_t>(static_cast<std::int64_t>("
-                    + guard.counter.read() + ") + " + span + "LL, " + guard.end + "));");
+            // A reference scan with no roots to publish can run to its proved
+            // limit in a closed executable. Keep bounded kernel sizes elsewhere.
+            if(!publishAtPoll && transfer == null && guard.arrays.stream().anyMatch(a -> a.element.equals("::jnative::Object*"))) {
+                out.line(indent + 1, "const std::int32_t " + end + " = loop_safepoints.chunk_end("
+                        + guard.counter.read() + ", " + span + "LL, " + guard.end + ");");
+            } else {
+                out.line(indent + 1, "const std::int32_t " + end
+                        + " = static_cast<std::int32_t>(std::min<std::int64_t>(static_cast<std::int64_t>("
+                        + guard.counter.read() + ") + " + span + "LL, " + guard.end + "));");
+            }
             ArrayCursor cursor = headerUpdate ? out.arrayCursor(guard, counted, indent + 1) : null;
             Local sum = cursor == null ? null : cursor.prefixAccumulator(loop, counted);
             String gather = cursor == null ? null : out.indexedSum(loop, counted, cursor, end);

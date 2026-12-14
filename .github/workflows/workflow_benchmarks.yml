@@ -21,6 +21,10 @@ on:
         description: Slowest sample budget in milliseconds (up to 30000 for filtered long runs)
         type: number
         default: 2000
+      max_batch_millis:
+        description: Budget for totals of repeated samples (0 disables batching, up to 120000)
+        type: number
+        default: 0
 
 permissions:
   contents: read
@@ -74,6 +78,7 @@ jobs:
       - name: Compare jNative, GraalVM Native Image and C++ on ARM64
         env:
           ORG_GRADLE_PROJECT_comparisonMaxSampleMillis: ${{ inputs.max_sample_millis }}
+          ORG_GRADLE_PROJECT_comparisonMaxBatchMillis: ${{ inputs.max_batch_millis }}
         run: |
           bash ./gradlew :tests:conformance:compareImplementations \
             "-PcomparisonTools=$RUNNER_TEMP/comparison.properties" \

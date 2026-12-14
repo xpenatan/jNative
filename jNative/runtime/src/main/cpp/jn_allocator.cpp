@@ -98,18 +98,17 @@ std::pair<std::size_t, std::size_t> ManagedArena::sweep(bool destroy_all) noexce
     for (auto page = pages_; page; page = page->next) {
         if (!page->live || page->stride > page_bytes) continue;
         auto storage = reinterpret_cast<unsigned char*>(page) + sizeof(Page) + (alignment - sizeof(Block));
-        // Final arrays at the high end of a page can return directly to
-        // bump allocation. Stop at a survivor, raw block or free-list hole.
-        if (page->bin >= small_bins) {
-            while (page->used) {
-                auto tail = reinterpret_cast<Block*>(storage + (page->used - 1) * page->stride);
-                if (!tail->standard_delete()) break;
-                auto object = static_cast<Object*>(static_cast<void*>(tail + 1));
-                if (object->marked && !destroy_all) break;
-                object->~Object();
-                --page->used;
-                if (page->live-- == page->capacity) add_available(page);
-            }
+        // Ordinary managed objects and arrays at the high end of a page
+        // return directly to bump allocation. Never cross a live object,
+        // a custom deallocator, an unadopted block or a free-list hole.
+        while (page->used) {
+            auto tail = reinterpret_cast<Block*>(storage + (page->used - 1) * page->stride);
+            if (!tail->standard_delete()) break;
+            auto object = static_cast<Object*>(static_cast<void*>(tail + 1));
+            if (object->marked && !destroy_all) break;
+            object->~Object();
+            --page->used;
+            if (page->live-- == page->capacity) add_available(page);
         }
         for (std::size_t i = 0; i < page->used; ++i, storage += page->stride) {
             auto block = reinterpret_cast<Block*>(storage);

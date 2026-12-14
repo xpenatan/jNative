@@ -138,7 +138,7 @@ class FinalReceiverArrayViewsTest {
         assertTrue(kernel.contains("TABLE_elements.covers(0LL, 3LL)"), kernel);
         assertTrue(kernel.contains("TABLE_elements.get_unchecked("), kernel);
         assertTrue(kernel.contains("chunk_end"), kernel);
-        assertTrue(kernel.contains(" + 64LL"), kernel);
+        assertTrue(kernel.contains("loop_safepoints.chunk_end(i, 64LL,"), kernel);
         assertTrue(kernel.contains("row_store_elements.covers(0, 1)"), kernel);
         assertTrue(kernel.contains("::jnative::array_set<std::int32_t>(row, 0,"), kernel);
         assertTrue(kernel.contains("::jnative::array_set<std::int32_t>(row, 1,"), kernel);

@@ -86,6 +86,19 @@ class ComparisonReportTest {
         assertEquals("3.7505", rows.getLast().get("jNativeNsPerLookup"));
         assertEquals("3.0356", rows.getLast().get("GraalVMNsPerLookup"));
         assertEquals("3.6155", rows.getLast().get("CppNsPerLookup"));
+        assertEquals("1", rows.getLast().get("SamplesPerMeasurement"));
+
+        Files.writeString(suite.resolve("timings.csv"), """
+                Suite,Operation,Size,Rounds,jNativeMs,GraalVMMs,CppMs,DurationStatus,SamplesPerMeasurement
+                map-probe,get-string,256,116240,169.8869,153.8575,113.1731,batch-target-met x2,2
+                map-probe,get-string,4096,7808,119.9453,97.0844,115.6289,below-target (target-reached),1
+                """);
+        ComparisonReport.write(root);
+        var batched = ComparisonReport.readCsv(Files.readString(root.resolve("all-cases.csv"))).getFirst();
+        assertEquals("2", batched.get("SamplesPerMeasurement"));
+        assertEquals("59514880", batched.get("LookupCount"));
+        assertEquals("2.8545", batched.get("jNativeNsPerLookup"));
+        assertTrue(Files.readString(root.resolve("all-cases.html")).contains("0 duration-qualified"));
     }
 
     @Test

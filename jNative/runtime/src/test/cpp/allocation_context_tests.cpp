@@ -400,6 +400,21 @@ void arena_ownership(Heap& heap) {
                 "Empty page failed to restart at its first slot");
     }
     heap.collect();
+    // A surviving prefix prevents a whole-page reset. The dead suffix must
+    // still be allocated in address order without reusing the survivor.
+    {
+        LocalRoot<Cell> prefix(allocate<Cell>());
+        prefix->value = 73;
+        for (auto& slot : slots) slot = reinterpret_cast<std::uintptr_t>(allocate<Cell>());
+        heap.collect();
+        for (auto slot : slots) {
+            auto cell = allocate<Cell>();
+            require(reinterpret_cast<std::uintptr_t>(cell) == slot && cell->value == 41,
+                    "Small object suffix was not reclaimed in allocation order");
+        }
+        require(prefix->value == 73 && heap.statistics().first == 33, "Reclaimed a live prefix");
+    }
+    heap.collect();
     // Allocation alone does not transfer native ownership to the collector.
     auto raw = new Cell();
     allocate<Cell>();

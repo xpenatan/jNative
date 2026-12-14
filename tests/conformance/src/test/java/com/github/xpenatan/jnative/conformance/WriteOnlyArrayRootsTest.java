@@ -14,7 +14,7 @@ class WriteOnlyArrayRootsTest {
     void reuseOnlyWhenEarlierArraysAreUnobservable(@TempDir Path temporary) throws Exception {
         var bodies = ProcessHarness.compareLoopFixture(temporary, "LocalArrayReuse");
         assertTrue(Files.readString(temporary.resolve("out/native/jnative-sources.cmake"))
-                .contains("set(JNATIVE_OWNED_REFERENCE_ARRAYS ON)"));
+                .contains("set(JNATIVE_SINGLE_MUTATOR ON)"));
         for(String name : List.of("numbers", "references", "local")) {
             assertTrue(bodies.get(name).contains("::jnative::LocalArray<"), bodies.get(name));
         }
@@ -49,7 +49,7 @@ class WriteOnlyArrayRootsTest {
     void keepAtomicStorageForReadsFromWorkers(@TempDir Path temporary) throws Exception {
         var bodies = ProcessHarness.compareLoopFixture(temporary, "WorkerArrayRoot");
         assertTrue(Files.readString(temporary.resolve("out/native/jnative-sources.cmake"))
-                .contains("set(JNATIVE_OWNED_REFERENCE_ARRAYS OFF)"));
+                .contains("set(JNATIVE_SINGLE_MUTATOR OFF)"));
         String body = bodies.get("publish");
         assertTrue(body.contains("::jnative::new_array("), body);
         assertTrue(body.contains("::shared.set("), body);

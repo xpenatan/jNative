@@ -24,6 +24,7 @@ tasks.register<JavaExec>("compareImplementations") {
     systemProperty("jnative.comparison.calibrate", providers.gradleProperty("comparisonCalibrate").orElse("true").get())
     systemProperty("jnative.comparison.targetMillis", providers.gradleProperty("comparisonMinSampleMillis").orElse("100").get())
     systemProperty("jnative.comparison.maxSampleMillis", providers.gradleProperty("comparisonMaxSampleMillis").orElse("2000").get())
+    systemProperty("jnative.comparison.maxBatchMillis", providers.gradleProperty("comparisonMaxBatchMillis").orElse("0").get())
     systemProperty("jnative.comparison.maxSetupMiB", providers.gradleProperty("comparisonMaxSetupMiB").orElse("64").get())
     systemProperty("jnative.comparison.cppTuning", providers.gradleProperty("comparisonCppTuning").orElse("true").get())
     args(
@@ -47,6 +48,7 @@ tasks.register<JavaExec>("compareListGrowth") {
     systemProperty("jnative.comparison.calibrate", providers.gradleProperty("comparisonCalibrate").orElse("true").get())
     systemProperty("jnative.comparison.targetMillis", providers.gradleProperty("comparisonMinSampleMillis").orElse("100").get())
     systemProperty("jnative.comparison.maxSampleMillis", providers.gradleProperty("comparisonMaxSampleMillis").orElse("2000").get())
+    systemProperty("jnative.comparison.maxBatchMillis", providers.gradleProperty("comparisonMaxBatchMillis").orElse("0").get())
     systemProperty("jnative.comparison.maxSetupMiB", providers.gradleProperty("comparisonMaxSetupMiB").orElse("64").get())
     systemProperty("jnative.comparison.cppTuning", "true")
     args(
@@ -373,32 +375,39 @@ tasks.register<Test>("platformTest") {
     description = "Exercise generated C++ and the comparison harness on the host platform."
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
+    val groupName = providers.gradleProperty("platformTestGroup").orElse("all").get()
+    require(groupName in setOf("all", "runtime", "compiler")) { "Unknown platformTestGroup: $groupName" }
     filter {
-        includeTestsMatching("*ReflectionTest")
-        includeTestsMatching("*ConcurrencyTest")
-        includeTestsMatching("*MemoryOrderingTest")
-        includeTestsMatching("*NativeMigrationTest")
-        includeTestsMatching("*NativePortabilityTest.portableDecimalFormattingMatchesTheJvm")
-        includeTestsMatching("*HeapGrowthTest")
-        includeTestsMatching("*ScalarBuffersTest")
-        includeTestsMatching("*BufferTransfersTest")
-        includeTestsMatching("*ArrayLengthViewsTest")
-        includeTestsMatching("*BenchmarkComparisonTest")
-        includeTestsMatching("*IndexedBufferLoopsTest")
-        includeTestsMatching("*GuardedArrayLoopsTest")
-        includeTestsMatching("*GuardedConstantCopyTest")
-        includeTestsMatching("*ConfinedArraysTest")
-        includeTestsMatching("*ArrayListAppendTest")
-        includeTestsMatching("*LocalCollectionLoopsTest")
-        includeTestsMatching("*LiteralCacheTest")
-        includeTestsMatching("*WriteOnlyArrayRootsTest")
-        includeTestsMatching("*DispatchHandoffRootsTest")
-        includeTestsMatching("*NativeMapsTest")
-        includeTestsMatching("*NestedReferenceStoreProofTest")
-        includeTestsMatching("*TypeChecksTest")
-        includeTestsMatching("*PrefixSumLoopsTest")
-        includeTestsMatching("*BenchmarkCalibrationTest")
-        includeTestsMatching("*ComparisonReportTest")
+        if (groupName != "compiler") {
+            includeTestsMatching("*ReflectionTest")
+            includeTestsMatching("*ConcurrencyTest")
+            includeTestsMatching("*MemoryOrderingTest")
+            includeTestsMatching("*NativeMigrationTest")
+            includeTestsMatching("*NativePortabilityTest.portableDecimalFormattingMatchesTheJvm")
+            includeTestsMatching("*HeapGrowthTest")
+            includeTestsMatching("*ScalarBuffersTest")
+            includeTestsMatching("*BufferTransfersTest")
+            includeTestsMatching("*ArrayLengthViewsTest")
+            includeTestsMatching("*BenchmarkComparisonTest")
+            includeTestsMatching("*StringSearchKernelsTest")
+        }
+        if (groupName != "runtime") {
+            includeTestsMatching("*IndexedBufferLoopsTest")
+            includeTestsMatching("*GuardedArrayLoopsTest")
+            includeTestsMatching("*GuardedConstantCopyTest")
+            includeTestsMatching("*ConfinedArraysTest")
+            includeTestsMatching("*ArrayListAppendTest")
+            includeTestsMatching("*LocalCollectionLoopsTest")
+            includeTestsMatching("*LiteralCacheTest")
+            includeTestsMatching("*WriteOnlyArrayRootsTest")
+            includeTestsMatching("*DispatchHandoffRootsTest")
+            includeTestsMatching("*NativeMapsTest")
+            includeTestsMatching("*NestedReferenceStoreProofTest")
+            includeTestsMatching("*TypeChecksTest")
+            includeTestsMatching("*PrefixSumLoopsTest")
+            includeTestsMatching("*BenchmarkCalibrationTest")
+            includeTestsMatching("*ComparisonReportTest")
+        }
     }
 }
 

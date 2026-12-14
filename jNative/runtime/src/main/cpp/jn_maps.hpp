@@ -165,13 +165,11 @@ Object* hashmap_locate(FrameRoot<>& map, FrameRoot<>& wanted, FrameRoot<>& node,
 }
 
 template<class State, class MakeBuckets>
-void hashmap_grow(Object* receiver, State fields, MakeBuckets make_buckets) {
-    RootFrame<5> roots;
+JNATIVE_NOINLINE void hashmap_grow(Object* receiver, State fields, MakeBuckets make_buckets) {
+    RootFrame<3> roots;
     FrameRoot<> map(roots.slot(0), receiver);
     FrameRoot<> source(roots.slot(1), fields.buckets.get(map.get()));
     FrameRoot<> grown(roots.slot(2));
-    FrameRoot<> node(roots.slot(3));
-    FrameRoot<> next(roots.slot(4));
     auto* source_array = reference_array(source.get());
     const std::int32_t size = source_array->length;
     if (size >= (1 << 30)) return;
@@ -185,21 +183,24 @@ void hashmap_grow(Object* receiver, State fields, MakeBuckets make_buckets) {
     // Managed addresses and array metadata are stable across a collection.
     // Both arrays stay rooted; equal component IDs prove every transferred
     // reference is store-compatible without checking each node's type again.
+    // Relinking can detach the unprocessed suffix. Only the cursor survives
+    // a poll, so publish it there instead of updating two roots per node.
+    auto& heap = roots.heap();
     std::uint32_t work = 0;
     for (std::int32_t i = 0; i < size; ++i) {
-        node.set(source_array->elements[static_cast<std::uint32_t>(i)].get());
-        while (node.get()) {
-            next.set(fields.next.get(node.get()));
-            std::int32_t slot = hashmap_index_hash(fields.hash.get(node.get()), spread) & mask;
+        Object* node = source_array->elements[i].get();
+        while (node) {
+            Object* next = fields.next.get(node);
+            std::int32_t slot = hashmap_index_hash(fields.hash.get(node), spread) & mask;
             grown_array->bounds(slot);
             auto& entry = grown_array->elements[static_cast<std::uint32_t>(slot)];
-            fields.next.set(node.get(), entry.get());
-            if (compatible) entry.set(node.get());
-            else reference_set(grown.get(), slot, node.get());
-            node.set(next.get());
-            if ((++work & 1023) == 0) safepoint();
+            fields.next.set(node, entry.get());
+            if (compatible) entry.set(node);
+            else reference_set_in_bounds(grown_array, slot, node);
+            node = next;
+            if ((++work & 1023) == 0 && heap.collection_pending()) poll_with_roots(heap, node);
         }
-        if ((++work & 1023) == 0) safepoint();
+        if ((++work & 1023) == 0) heap.poll_if_requested();
     }
     fields.buckets.set(map.get(), grown.get());
     fields.threshold.set(map.get(), static_cast<float>(grown_array->length) * fields.load.get(map.get()));
@@ -242,7 +243,7 @@ JNATIVE_NOINLINE void hashmap_spread(Object* map, ReferenceArray* table, State f
 }
 
 template<class State, class MakeNode, class MakeBuckets>
-JNATIVE_NOINLINE Object* hashmap_insert(Object* receiver, Object* key, Object* value, std::int32_t code,
+inline Object* hashmap_insert(Object* receiver, Object* key, Object* value, std::int32_t code,
                       HashMapBucket bucket, State fields, MakeNode make_node, MakeBuckets make_buckets) {
     RootFrame<2> roots;
     FrameRoot<> map(roots.slot(0), receiver);

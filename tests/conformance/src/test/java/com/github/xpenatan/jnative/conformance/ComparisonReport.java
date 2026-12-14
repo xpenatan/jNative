@@ -17,7 +17,7 @@ public final class ComparisonReport {
     private static final List<String> COLUMNS = List.of("Suite", "Operation", "Size", "Rounds",
             "jNativeMs", "GraalVMMs", "CppMs", "CppStackMs", "CppSmallMs", "CppSmall32Ms",
             "TargetSampleMs", "DurationStatus", "SuiteStatus", "CaseId", "LookupCount",
-            "jNativeNsPerLookup", "GraalVMNsPerLookup", "CppNsPerLookup");
+            "jNativeNsPerLookup", "GraalVMNsPerLookup", "CppNsPerLookup", "SamplesPerMeasurement");
 
     private ComparisonReport() {
     }
@@ -80,6 +80,7 @@ public final class ComparisonReport {
                 row.put("Operation", work.operation());
                 row.put("Size", Integer.toString(work.size()));
                 row.put("CaseId", work.key());
+                if(timing != null && row.get("SamplesPerMeasurement").isEmpty()) row.put("SamplesPerMeasurement", "1");
                 if(timing == null) row.put("DurationStatus", "not measured: suite failed");
                 row.put("SuiteStatus", result);
                 addLookupMetrics(row, work);
@@ -120,6 +121,8 @@ public final class ComparisonReport {
     private static void validateTiming(Map<String, String> row) throws IOException {
         try {
             if(Integer.parseInt(required(row, "Rounds")) < 1) throw new NumberFormatException("Nonpositive rounds");
+            int batch = Integer.parseInt(row.getOrDefault("SamplesPerMeasurement", "1"));
+            if(batch < 1 || batch > BenchmarkCalibration.MAXIMUM_BATCH) throw new NumberFormatException("Invalid batch");
             for(String column : COLUMNS) {
                 if(!column.endsWith("Ms")) continue;
                 String value = row.getOrDefault(column, "");
@@ -135,7 +138,7 @@ public final class ComparisonReport {
     private static void addLookupMetrics(Map<String, String> row, BenchmarkScores.Case work) {
         String rounds = row.get("Rounds");
         if(rounds.isEmpty() || !work.suite().equals("map-probe") || !work.operation().startsWith("get-")) return;
-        long lookups = (long) work.size() * Integer.parseInt(rounds);
+        long lookups = (long) work.size() * Integer.parseInt(rounds) * Integer.parseInt(row.get("SamplesPerMeasurement"));
         row.put("LookupCount", Long.toString(lookups));
         for(String variant : List.of("jNative", "GraalVM", "Cpp")) {
             String elapsed = row.get(variant + "Ms");
@@ -224,7 +227,8 @@ public final class ComparisonReport {
                 .append(qualified).append(" duration-qualified · ").append(warnings).append(" warnings</p>");
         html.append("""
                 <p>Elapsed milliseconds are the median of process medians. Implementations in the same row share the round count.
-                For map-probe lookups, the lookup count is size × rounds. Use nanoseconds per lookup to compare sizes.</p>
+                Batch rows sum independently timed samples and are reported separately from duration-qualified samples.
+                For map-probe lookups, the lookup count is size × rounds × samples per measurement.</p>
                 <p class="muted">C++ reference uses the existing native containers. Stack, Small8 and Small32 are additional
                 list-growth candidates; blank candidate cells mean not selected or inapplicable. Small8 and Small32 trade inline storage for heap allocation.
                 Container growth, ownership and GC contracts differ. Blank primary timings indicate unavailable measurements.</p>
@@ -232,7 +236,7 @@ public final class ComparisonReport {
                 <div class="controls"><label>Find <input id="search" type="search" placeholder="Suite, operation, size or status"></label>
                 <label>Show <select id="status"><option value="all">All cases</option><option value="warning">Warnings</option>
                 <option value="failed">Failed suites</option></select></label><span id="count" aria-live="polite"></span></div>
-                <div class="table"><table><thead><tr><th>Case</th><th>Rounds</th><th>Lookups</th>
+                <div class="table"><table><thead><tr><th>Case</th><th>Rounds per sample</th><th>Samples per measurement</th><th>Lookups</th>
                 <th>jNative ms</th><th>GraalVM ms</th><th>C++ reference ms</th><th>C++ Stack ms</th><th>C++ Small8 ms</th><th>C++ Small32 ms</th>
                 <th>jNative ns/lookup</th><th>GraalVM ns/lookup</th><th>C++ ns/lookup</th>
                 <th>Duration status</th><th>Suite verification</th></tr></thead><tbody>
@@ -240,12 +244,12 @@ public final class ComparisonReport {
         for(var row : rows) {
             html.append("<tr data-warning=\"").append(warning(row)).append("\" data-failed=\"")
                     .append(row.get("SuiteStatus").equals("FAIL")).append("\">");
-            for(String column : List.of("CaseId", "Rounds", "LookupCount", "jNativeMs", "GraalVMMs",
+            for(String column : List.of("CaseId", "Rounds", "SamplesPerMeasurement", "LookupCount", "jNativeMs", "GraalVMMs",
                     "CppMs", "CppStackMs", "CppSmallMs", "CppSmall32Ms",
                     "jNativeNsPerLookup", "GraalVMNsPerLookup", "CppNsPerLookup", "DurationStatus", "SuiteStatus")) {
                 String value = row.get(column);
                 boolean numeric = column.endsWith("Ms") || column.endsWith("NsPerLookup")
-                        || column.equals("LookupCount") || column.equals("Rounds");
+                        || column.equals("LookupCount") || column.equals("Rounds") || column.equals("SamplesPerMeasurement");
                 html.append(numeric ? "<td class=\"num\">" : "<td>")
                         .append(escape(value.isEmpty() ? "—" : value)).append("</td>");
             }

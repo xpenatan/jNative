@@ -1,5 +1,6 @@
 package com.github.xpenatan.jnative.conformance;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -11,7 +12,24 @@ import org.junit.jupiter.api.Test;
 
 class BenchmarkCalibrationTest {
     private final BenchmarkCalibration policy = new BenchmarkCalibration(
-            true, 100_000_000, 2_000_000_000, 64L * 1024 * 1024, 6);
+            true, 100_000_000, 2_000_000_000, 64L * 1024 * 1024, 6, 0);
+
+    @Test
+    void boundedSamplesUseTheSameBatchForEveryImplementation() {
+        assertEquals(1, policy.batchSize(10_000, 16_000_000));
+        var configuration = new Properties();
+        configuration.setProperty("calibration.maxBatchMillis", "120000");
+        var extended = BenchmarkCalibration.from(configuration);
+        assertEquals(1, extended.batchSize(100_000_000, 500_000_000));
+        assertEquals(5, extended.batchSize(25_000_000, 200_000_000));
+        assertEquals(51, extended.batchSize(10_000, 2_000_000_000));
+        assertEquals(5000, extended.batchSize(10_000, 16_000_000));
+        assertEquals(646, extended.processTimeoutSeconds(5));
+        assertArrayEquals(new double[]{6, 15}, BenchmarkScores.measurements(new double[]{1, 2, 3, 4, 5, 6}, 3));
+        assertThrows(IllegalArgumentException.class, () -> BenchmarkScores.measurements(new double[]{1, 2, 3}, 2));
+        configuration.setProperty("calibration.maxBatchMillis", "120001");
+        assertThrows(IllegalArgumentException.class, () -> BenchmarkCalibration.from(configuration));
+    }
 
     @Test
     void collectionRequestsAndWorkerMessagesHaveSeparateLimits() {
@@ -89,7 +107,7 @@ class BenchmarkCalibrationTest {
         assertThrows(IllegalArgumentException.class, () -> policy.next(1, 0, 1, new BenchmarkCalibration.Limit(1, "test")));
         assertThrows(IllegalArgumentException.class, () -> policy.next(1, Double.NaN, 1, new BenchmarkCalibration.Limit(1, "test")));
         assertThrows(IllegalArgumentException.class,
-                () -> new BenchmarkCalibration(true, 100_000_000, 1_000_000, 1024 * 1024, 6));
+                () -> new BenchmarkCalibration(true, 100_000_000, 1_000_000, 1024 * 1024, 6, 0));
         var invalid = new Properties();
         invalid.setProperty("calibration.enabled", "yes");
         assertThrows(IllegalArgumentException.class, () -> BenchmarkCalibration.from(invalid));
