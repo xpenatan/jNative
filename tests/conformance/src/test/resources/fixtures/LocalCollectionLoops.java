@@ -145,6 +145,24 @@ public class LocalCollectionLoops {
             iterator.next();
             throw new AssertionError();
         } catch(ConcurrentModificationException expected) {}
+        // Fill a long spare span without growth, then cross its boundary.
+        // Keep the induction variable close to the largest Java int.
+        var reserved = new CountingList();
+        reserved.ensureCapacity(4096);
+        reserved.add(null);
+        int changes = reserved.changes();
+        var stale = reserved.iterator();
+        require(append(reserved, Integer.MAX_VALUE - 4095, Integer.MAX_VALUE, marker) == Integer.MAX_VALUE);
+        require(reserved.size() == 4096 && reserved.changes() == changes + 4095);
+        try {
+            stale.next();
+            throw new AssertionError();
+        } catch(ConcurrentModificationException expected) {}
+        require(append(reserved, -2, 1, null) == 1);
+        System.gc();
+        require(reserved.size() == 4099 && reserved.changes() == changes + 4098);
+        for(int i = 0; i < reserved.size(); i++)
+            require(reserved.get(i) == (i > 0 && i < 4096 ? marker : null));
         try {
             append(null, 1, 2, marker);
             throw new AssertionError();

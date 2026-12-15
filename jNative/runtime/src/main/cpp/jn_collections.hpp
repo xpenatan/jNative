@@ -15,13 +15,14 @@ inline std::int32_t repeated_append_capacity(std::int32_t limit) {
 
 // The first add in a group always goes through the Java implementation,
 // including its growth and failure paths. Fill only existing spare capacity
-// with the same reference. Keep the loop's 64-iteration polling bound.
+// with the same reference. A closed single-mutator program can fill the
+// entire available span. Other builds poll after at most 64 additions.
 template<class List>
 inline std::int32_t repeat_list_append(List* list, std::int64_t remaining) {
     const auto count = list->count.get();
     const auto storage = static_cast<ReferenceArray*>(list->values.get());
     if (count <= 0 || count >= storage->length || !storage->accepts_any_reference || remaining <= 0) return 0;
-    const auto available = std::min<std::int32_t>(63, storage->length - count);
+    const auto available = LoopSafepoint::chunk_end(0, 63, storage->length - count);
     const auto extra = static_cast<std::int32_t>(std::min<std::int64_t>(available, remaining));
     auto slots = storage->data() + count;
     auto value = slots[-1].get();
