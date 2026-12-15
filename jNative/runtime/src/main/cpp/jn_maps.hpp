@@ -220,12 +220,15 @@ inline HashMapBucket hashmap_bucket(Object* map, std::int32_t index_hash, State 
     return {table, slot, table->elements[slot].get()};
 }
 
-// The caller roots the table and the map. The insertion-order list keeps
-// every node reachable while the bucket chains are rebuilt, even at polls.
+// The insertion-order list keeps every node reachable while the bucket
+// chains are rebuilt, even at polls.
 // Only touch occupied buckets, so the switch costs O(size) even on sparse
 // maps. No Java callback or node allocation is needed.
 template<class State>
 JNATIVE_NOINLINE void hashmap_spread(Object* map, ReferenceArray* table, State fields) {
+    RootFrame<2> roots;
+    roots.slot(0) = map;
+    roots.slot(1) = table;
     const auto mask = table->length - 1;
     std::uint32_t work = 0;
     for (auto node = fields.head.get(map); node; node = fields.after.get(node)) {
@@ -242,33 +245,52 @@ JNATIVE_NOINLINE void hashmap_spread(Object* map, ReferenceArray* table, State f
     fields.spread.set(map, true);
 }
 
+template<class MakeNode>
+inline Object* hashmap_try_node(MakeNode, std::int32_t, Object*, Object*, Object*) {
+    return nullptr;
+}
+
+template<class Full, class Bounded>
+inline Object* hashmap_try_node(RuntimeCallback<Full, Bounded> factory, std::int32_t code,
+                                Object* key, Object* value, Object* first) {
+    Object* node = nullptr;
+    return factory.try_invoke(&node, code, key, value, first) ? node : nullptr;
+}
+
+// Only a full factory call can poll. Keep the live table and receiver
+// visible while the callback protects its own arguments during allocation.
+template<class MakeNode>
+JNATIVE_NOINLINE Object* hashmap_make_node(Object* receiver, Object* key, Object* value,
+        std::int32_t code, HashMapBucket bucket, MakeNode make_node) {
+    RootFrame<2> roots;
+    roots.slot(0) = receiver;
+    roots.slot(1) = bucket.table;
+    return make_node(code, key, value, bucket.first);
+}
+
 // Replacing a value needs neither an allocation frame nor a growth check.
 // Keep those costs out of the common successful probe in hashmap_put.
 template<class State, class MakeNode, class MakeBuckets>
-JNATIVE_NOINLINE Object* hashmap_insert(Object* receiver, Object* key, Object* value, std::int32_t code,
+JNATIVE_NOINLINE Object* hashmap_insert(Object* map, Object* key, Object* value, std::int32_t code,
                       HashMapBucket bucket, State fields, MakeNode make_node, MakeBuckets make_buckets) {
-    RootFrame<2> roots;
-    FrameRoot<> map(roots.slot(0), receiver);
-    roots.slot(1) = bucket.table;
-    // The callback protects its arguments through allocation. Only the map and
-    // table survive that call; the returned node is published before any poll.
-    Object* node = make_node(code, key, value, bucket.first);
-    // The rooted table cannot move or change length during allocation.
-    // Keep the component check and the ordered reference store.
+    Object* node = hashmap_try_node(make_node, code, key, value, bucket.first);
+    if (!node) node = hashmap_make_node(map, key, value, code, bucket, make_node);
+    // Publish the new node before the next poll. The table cannot move
+    // during allocation and both spread and growth root their own inputs.
     reference_set_in_bounds(bucket.table, bucket.slot, node);
-    Object* previous = fields.tail.get(map.get());
+    Object* previous = fields.tail.get(map);
     fields.before.set(node, previous);
-    if (!previous) fields.head.set(map.get(), node);
+    if (!previous) fields.head.set(map, node);
     else fields.after.set(previous, node);
-    fields.tail.set(map.get(), node);
-    const auto count = add(fields.count.get(map.get()), 1);
-    fields.count.set(map.get(), count);
-    fields.changes.set(map.get(), add(fields.changes.get(map.get()), 1));
-    if (bucket.first && !fields.spread.get(map.get())
+    fields.tail.set(map, node);
+    const auto count = add(fields.count.get(map), 1);
+    fields.count.set(map, count);
+    fields.changes.set(map, add(fields.changes.get(map), 1));
+    if (bucket.first && !fields.spread.get(map)
             && ((fields.hash.get(bucket.first) ^ code) & (bucket.table->length - 1)) != 0)
-        hashmap_spread(map.get(), bucket.table, fields);
-    if (static_cast<float>(count) > fields.threshold.get(map.get()))
-        hashmap_grow(map.get(), fields, make_buckets);
+        hashmap_spread(map, bucket.table, fields);
+    if (static_cast<float>(count) > fields.threshold.get(map))
+        hashmap_grow(map, fields, make_buckets);
     return nullptr;
 }
 

@@ -471,6 +471,22 @@ void arena_ownership(Heap& heap) {
         heap.collect();
         require(heap.statistics().first == 2 && static_cast<Cell*>(parent->child)->value == 41,
                 "Collection after failed marking lost an arena-owned edge");
+        // Exercise repeated all-live cycles, including duplicate roots, then
+        // drop an edge without allocating. A stale mark must not keep it live.
+        LocalRoot<FailingTrace> duplicate(parent.get());
+        for (int i = 0; i < 5; ++i) heap.collect();
+        require(heap.statistics().first == 2, "Repeated roots double-counted an object");
+        parent->child = nullptr;
+        heap.collect();
+        require(heap.statistics().first == 1, "Previous mark retained an unreachable child");
+        heap.collect();
+        parent->fail = true;
+        rejected = false;
+        try { heap.collect(); } catch (const std::bad_alloc&) { rejected = true; }
+        require(rejected && !parent->marked, "Failed mark after an all-live cycle was not cleared");
+        parent->fail = false;
+        heap.collect();
+        require(heap.statistics().first == 1, "Collection did not recover after alternating marks");
     }
     heap.collect();
     // Enumeration must retain virtual/native cleanup, both during a collection

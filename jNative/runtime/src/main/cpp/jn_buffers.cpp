@@ -344,6 +344,30 @@ Object* buffer_bulk(Object* object, Object* bytes, std::int32_t offset, std::int
     return buffer;
 }
 namespace {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+// For N..2N bytes the first and last blocks cover the complete copy.
+// Load both before writing so even a one-byte overlap acts like memmove.
+template<std::size_t N> inline void copy_edges(std::uint8_t* output,
+        const std::uint8_t* input, std::size_t bytes) {
+    std::uint8_t first[N], last[N];
+    std::memcpy(first, input, N);
+    std::memcpy(last, input + (bytes - N), N);
+    std::memcpy(output, first, N);
+    std::memcpy(output + (bytes - N), last, N);
+}
+#endif
+inline void copy_small_view(std::uint8_t* output, const std::uint8_t* input, std::size_t bytes) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    if (bytes >= 16 && bytes <= 128) {
+        if (bytes >= 64) copy_edges<64>(output, input, bytes);
+        else if (bytes >= 32) copy_edges<32>(output, input, bytes);
+        else copy_edges<16>(output, input, bytes);
+        return;
+    }
+#endif
+    std::memmove(output, input, bytes);
+}
+
 template<class T, bool Large> void copy_reversed(const std::uint8_t* source, std::uint8_t* target,
         std::int32_t count, bool backward) {
     auto copy = [source, target](std::int32_t index) {
@@ -475,10 +499,9 @@ Object* buffer_copy(Object* target, Object* source) {
         auto input = from->storage->data() + source_offset;
         auto output = to->storage->data() + target_offset;
         const bool swap = width > 1 && from->little_endian.get() != to->little_endian.get();
-        // A short same-order copy needs neither a poll nor an overlap
-        // test. memmove already chooses the safe direction for both views.
+        // A short same-order copy needs neither a poll nor an overlap test.
         if (count <= 64 && !swap) {
-            std::memmove(output, input, bytes);
+            copy_small_view(output, input, bytes);
         } else {
             const bool backward = from->storage == to->storage && target_offset > source_offset
                     && target_offset - source_offset < bytes;

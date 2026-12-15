@@ -1594,6 +1594,8 @@ public final class CppEmitter implements Opcodes {
         boolean optional = boundedCallbacks && (callback.invocation() == NativeBinding.Invocation.VIRTUAL
                 || callback.invocation() == NativeBinding.Invocation.INTERFACE);
         String full = callbackFunction(callback, runtimeOnly, boundedCallbacks);
+        if(runtimeOnly && boundedCallbacks && callback.invocation() == NativeBinding.Invocation.STATIC)
+            return factoryCallback(callback.method(), full);
         if(!optional) return full;
         MethodId id = callback.method();
         Type returned = Type.getReturnType(id.descriptor());
@@ -1653,6 +1655,51 @@ public final class CppEmitter implements Opcodes {
         }
         bounded.append("; } }");
         return "::jnative::make_runtime_callback(" + full + ", " + bounded + ")";
+    }
+
+    // A built-in driver may construct a node before publishing roots only
+    // when a noncollecting reservation succeeds. Recognize exactly a factory
+    // returning new T(all arguments in order), with no class initialization
+    // or exceptional control flow. Always keep the original full callback.
+    private String factoryCallback(MethodId id, String full) {
+        Type result = Type.getReturnType(id.descriptor());
+        if(result.getSort() != Type.OBJECT) return full;
+        String owner = result.getInternalName();
+        ClassNode type = program.classes().get(owner);
+        Program.Method factory = program.methods().get(id);
+        if(!objectShell(type) || (type.access & ACC_ABSTRACT) != 0
+                || factory == null || factory.nativeSymbol() != null
+                || (factory.bytecode().access & (ACC_STATIC | ACC_SYNCHRONIZED)) != ACC_STATIC
+                || !factory.bytecode().tryCatchBlocks.isEmpty()
+                || !emptyInitialization(id.owner()) || !emptyInitialization(owner)) return full;
+        var instructions = Arrays.stream(factory.bytecode().instructions.toArray())
+                .filter(instruction -> instruction.getOpcode() >= 0).toList();
+        Type[] parameters = Type.getArgumentTypes(id.descriptor());
+        if(instructions.size() != parameters.length + 4
+                || !(instructions.getFirst() instanceof TypeInsnNode allocation)
+                || allocation.getOpcode() != NEW || !allocation.desc.equals(owner)
+                || instructions.get(1).getOpcode() != DUP
+                || !(instructions.get(parameters.length + 2) instanceof MethodInsnNode call)
+                || call.getOpcode() != INVOKESPECIAL || !call.owner.equals(owner)
+                || !call.name.equals("<init>") || !call.desc.equals(Type.getMethodDescriptor(Type.VOID_TYPE, parameters))
+                || instructions.getLast().getOpcode() != ARETURN) return full;
+        var constructor = new MethodId(owner, call.name, call.desc);
+        if(!methodEffects.bounded(constructor)) return full;
+        var declarations = new ArrayList<String>();
+        var args = new ArrayList<String>();
+        int slot = 0;
+        for(int i = 0; i < parameters.length; ++i) {
+            if(!(instructions.get(i + 2) instanceof VarInsnNode load)
+                    || load.getOpcode() != parameters[i].getOpcode(ILOAD) || load.var != slot) return full;
+            slot += parameters[i].getSize();
+            declarations.add(type(parameters[i]) + " arg" + i);
+            args.add("arg" + i);
+        }
+        declarations.addFirst("::jnative::Object** result");
+        return "::jnative::make_runtime_callback(" + full + ", [](" + String.join(", ", declarations)
+                + ") -> bool { auto* instance = ::jnative::try_allocate_shell<" + className(owner)
+                + ">(::jnative::managed_thread()); if (!instance) return false; instance->"
+                + memberName(constructor) + "(" + String.join(", ", args) + "); *result = instance; return true; })";
     }
 
     private String boundedRuntimeAttempt(MethodId id) {
@@ -1934,10 +1981,9 @@ public final class CppEmitter implements Opcodes {
                     .append(" {\n");
             for(String nested : names.nestedClasses(node.name))
                 declaration.append("    struct ").append(names.simpleName(nested)).append(";\n");
-            // A native or generated superclass can own edges of its own. Only
-            // final, direct Object subclasses can use the leaf marking path.
+            // Number also lowers to Object and contributes no managed edges.
+            // Any other native or generated base may trace its own children.
             boolean leaf = (node.access & ACC_FINAL) != 0 && base.equals("::jnative::Object")
-                    && "java/lang/Object".equals(node.superName)
                     && node.fields.stream().noneMatch(field -> (field.access & ACC_STATIC) == 0
                             && reference(Type.getType(field.desc)));
             declaration
@@ -1946,7 +1992,8 @@ public final class CppEmitter implements Opcodes {
                     .append(";\n")
                     .append("    ")
                     .append(names.simpleName(node.name))
-                    .append("() { ::jnative::Object::")
+                    .append(objectShell(node) ? "() noexcept" : "()")
+                    .append(" { ::jnative::Object::")
                     .append(leaf ? "set_leaf_type_id" : "set_type_id")
                     .append("(class_id); }\n");
             for(FieldNode field : node.fields) {
@@ -3371,6 +3418,10 @@ public final class CppEmitter implements Opcodes {
 
     String className(String name) {
         return names.className(name);
+    }
+
+    boolean objectShell(ClassNode type) {
+        return type != null && type.superName != null && "::jnative::Object".equals(nativeBase(type.superName));
     }
 
     String nativeBase(String name) {

@@ -42,11 +42,17 @@ static_assert(std::numeric_limits<float>::is_iec559 && std::numeric_limits<doubl
 struct Object;
 struct Monitor;
 struct MonitorOwner;
+struct ReferenceArray;
 enum class RuntimeKind : std::uint8_t { object, string, buffer, class_type, file_path };
 class Tracer {
+    friend class Heap;
     std::vector<Object*> work_;
+    std::uint8_t mark_ = 1;
+    std::size_t retained_visits_ = 0;
+    void visit(Object* object, std::uint8_t mark, std::size_t& retained);
 public:
-    void visit(Object* object);
+    void visit(Object* object) { visit(object, mark_, retained_visits_); }
+    void visit_elements(const ReferenceArray& array);
     void drain();
     void clear() noexcept { work_.clear(); }
 };
@@ -61,10 +67,19 @@ public:
     // The concrete array constructor fixes this tag; accesses still check it.
     const char array_kind;
     const RuntimeKind runtime_kind;
-    bool marked = false;
+    // Zero is clear. Only a fully live collection can leave the previous
+    // mark in place, so two alternating nonzero marks suffice.
+    std::uint8_t marked = 0;
 private:
     friend class Tracer;
-    bool trace_leaf_ = false;
+    friend class Heap;
+    friend class ManagedArena;
+    enum : std::uint8_t { retained = 1, leaf = 2 };
+    std::uint8_t trace_flags_ = 0;
+    void survived_sweep() noexcept {
+        marked = 0;
+        trace_flags_ |= retained;
+    }
     std::uint32_t generated_type_id_ = 0;
 protected:
     // Shell construction finishes before Java constructors or managed publication.
@@ -72,10 +87,11 @@ protected:
     void set_type_id(std::uint32_t value) { generated_type_id_ = value; }
     void set_leaf_type_id(std::uint32_t value) {
         generated_type_id_ = value;
-        trace_leaf_ = true;
+        trace_flags_ |= leaf;
     }
 public:
-    explicit Object(char array_kind = 0, RuntimeKind runtime_kind = RuntimeKind::object);
+    explicit Object(char array_kind = 0, RuntimeKind kind = RuntimeKind::object) noexcept
+        : array_kind(array_kind), runtime_kind(kind) {}
     static void* operator new(std::size_t bytes) { return managed_allocate(bytes); }
     static void* operator new(std::size_t bytes, ManagedArena* arena) { return managed_allocate(bytes, arena); }
     static void operator delete(void* value) noexcept { managed_deallocate(value); }
@@ -88,11 +104,14 @@ public:
     virtual ~Object();
 };
 
-JNATIVE_FORCEINLINE void Tracer::visit(Object* object) {
-    if (object && !object->marked) {
-        object->marked = true;
+JNATIVE_FORCEINLINE void Tracer::visit(Object* object, std::uint8_t mark, std::size_t& retained) {
+    if (object && object->marked != mark) {
+        object->marked = mark;
+        // Only a previous sweep can certify membership. Newly constructed
+        // objects and external roots cannot mask unreachable survivors.
+        retained += object->trace_flags_ & Object::retained;
         // A final class with no outgoing managed edges is fully marked now.
-        if (!object->trace_leaf_) work_.push_back(object);
+        if (!(object->trace_flags_ & Object::leaf)) work_.push_back(object);
     }
 }
 
@@ -236,6 +255,7 @@ class Heap {
     ThreadContext* collector_ = nullptr;
     void park(std::unique_lock<::jnative::platform::Mutex>& lock);
     void flush_allocations(ThreadContext* thread);
+    void sweep(std::uint8_t mark);
     std::size_t object_count() const;
     std::size_t managed_bytes() const;
 public:
@@ -257,6 +277,23 @@ public:
     void leave_native();
     void adopt(Object* object);
     void before_allocation();
+#if defined(JNATIVE_SINGLE_MUTATOR) && JNATIVE_SINGLE_MUTATOR
+    // Before the first detach the local counters are the entire allocation
+    // pressure. Read them once. Only a nonthrowing generated shell may be
+    // constructed between reserving its slot and initializing its header.
+    JNATIVE_FORCEINLINE void* try_reserve_shell(ThreadContext* thread, std::size_t bytes) {
+        const auto count = thread->queued_allocations.load(std::memory_order_relaxed);
+        const auto used = thread->queued_bytes.load(std::memory_order_relaxed);
+        if (collection_pending() || shared_allocation_pressure_.load(std::memory_order_acquire)
+                || count >= threshold_.load(std::memory_order_relaxed)
+                || used >= byte_threshold_.load(std::memory_order_relaxed)) return nullptr;
+        auto* storage = thread->arena->try_reserve_shell(bytes);
+        if (!storage) return nullptr;
+        thread->queued_allocations.store(count + 1, std::memory_order_relaxed);
+        thread->queued_bytes.store(used + ManagedArena::small_allocation_size(bytes), std::memory_order_relaxed);
+        return storage;
+    }
+#endif
     // Internal allocation path: the factory validated this attached context.
     // Keep context checks and page/queue growth outside the common path.
     JNATIVE_FORCEINLINE void before_allocation(ThreadContext* thread) {
@@ -352,7 +389,11 @@ public:
     LoopSafepoint() : heap_(managed_heap()) { heap_.poll_if_requested(); }
     explicit LoopSafepoint(Heap& heap) : heap_(heap) { heap_.poll_if_requested(); }
     void poll() {
+#if !defined(JNATIVE_SINGLE_MUTATOR) || !JNATIVE_SINGLE_MUTATOR
+        // A closed single-threaded executable can collect only synchronously
+        // at an allocation or an explicit request, never between iterations.
         if (heap_.collection_requested_.load(std::memory_order_acquire)) heap_.poll();
+#endif
     }
     // The range guard has proved that the limit and last update fit a
     // Java int. Only a second mutator can request collection mid-span.
@@ -654,6 +695,26 @@ template<class T, class... Args> T* allocate_in(ThreadContext* thread, Args&&...
 }
 template<class T, class... Args> T* allocate(Args&&... args) {
     return allocate_in<T>(managed_thread(), std::forward<Args>(args)...);
+}
+// Emitted only for classes with Object as their direct C++ base. The Java
+// constructor runs separately, after this ordinary managed allocation.
+template<class T> JNATIVE_FORCEINLINE T* try_allocate_shell(ThreadContext* thread) {
+#if defined(JNATIVE_SINGLE_MUTATOR) && JNATIVE_SINGLE_MUTATOR
+    static_assert(std::is_nothrow_default_constructible<T>::value
+            && StandardManagedNew<T>::value && StandardManagedDelete<T>::value,
+            "A fast shell must use ordinary allocation and nonthrowing construction");
+    if (ManagedArena::is_small_size(sizeof(T)) && thread->arena)
+        if (auto* storage = thread->heap->try_reserve_shell(thread, sizeof(T)))
+            return ::new (storage) T();
+#else
+    (void)thread;
+#endif
+    return nullptr;
+}
+template<class T> JNATIVE_FORCEINLINE T* allocate_shell() {
+    auto* thread = managed_thread();
+    if (auto* shell = try_allocate_shell<T>(thread)) return shell;
+    return allocate_in<T>(thread);
 }
 inline void safepoint() { managed_heap().poll_if_requested(); }
 
@@ -1398,6 +1459,11 @@ struct Int4 {
         return result;
     }
     void store(std::int32_t* p) const { std::memcpy(p, &lanes, sizeof(lanes)); }
+    std::int32_t last() const {
+        std::int32_t values[4];
+        store(values);
+        return values[3];
+    }
 };
 // Four independent Java float expressions. Keep operations separate under
 // the same strict FP options as the scalar path, including on ARM.

@@ -93,7 +93,7 @@ void ManagedArena::deallocate(void* value) noexcept {
                 std::memory_order_release, std::memory_order_relaxed));
     }
 }
-std::pair<std::size_t, std::size_t> ManagedArena::sweep(bool destroy_all) noexcept {
+std::pair<std::size_t, std::size_t> ManagedArena::sweep(std::uint8_t mark) noexcept {
     std::size_t count = 0, bytes = 0;
     for (auto page = pages_; page; page = page->next) {
         if (!page->live || page->stride > page_bytes) continue;
@@ -105,7 +105,7 @@ std::pair<std::size_t, std::size_t> ManagedArena::sweep(bool destroy_all) noexce
             auto tail = reinterpret_cast<Block*>(storage + (page->used - 1) * page->stride);
             if (!tail->standard_delete()) break;
             auto object = static_cast<Object*>(static_cast<void*>(tail + 1));
-            if (object->marked && !destroy_all) break;
+            if (mark && object->marked == mark) break;
             object->~Object();
             --page->used;
             if (page->live-- == page->capacity) add_available(page);
@@ -114,8 +114,8 @@ std::pair<std::size_t, std::size_t> ManagedArena::sweep(bool destroy_all) noexce
             auto block = reinterpret_cast<Block*>(storage);
             if (!block->owned()) continue;
             auto object = static_cast<Object*>(static_cast<void*>(block + 1));
-            if (object->marked && !destroy_all) {
-                object->marked = false;
+            if (mark && object->marked == mark) {
+                object->survived_sweep();
                 ++count;
                 bytes += page->stride;
             } else if (block->standard_delete()) {
@@ -144,7 +144,7 @@ void ManagedArena::clear_marks() noexcept {
         auto storage = reinterpret_cast<unsigned char*>(page) + sizeof(Page) + (alignment - sizeof(Block));
         for (std::size_t i = 0; i < page->used; ++i, storage += page->stride) {
             auto block = reinterpret_cast<Block*>(storage);
-            if (block->owned()) static_cast<Object*>(static_cast<void*>(block + 1))->marked = false;
+            if (block->owned()) static_cast<Object*>(static_cast<void*>(block + 1))->marked = 0;
         }
     }
 }

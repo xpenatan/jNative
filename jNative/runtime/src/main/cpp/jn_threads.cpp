@@ -38,8 +38,6 @@ public:
 };
 }
 
-Object::Object(char array_kind, RuntimeKind runtime_kind)
-    : array_kind(array_kind), runtime_kind(runtime_kind) {}
 struct MonitorOwner {
     const std::shared_ptr<Monitor> peer;
     MonitorOwner() : peer(std::make_shared<Monitor>()) {}

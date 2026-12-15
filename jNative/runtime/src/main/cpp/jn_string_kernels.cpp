@@ -104,7 +104,26 @@ const char16_t* search_candidate(const char16_t* text, std::int32_t count,
                                  const char16_t* needle, std::int32_t size) {
     if (size == 1) return std::char_traits<char16_t>::find(text, count, needle[0]);
     const auto last = size - 1;
+    // First skip groups in which a necessary character is entirely absent.
+    // Prefer the adjacent character for distinct starts, and the last one
+    // for a repeated prefix. On the first hit hand the whole remainder to
+    // the ordered three-character filter, including dense and periodic text.
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || (defined(__aarch64__) && defined(__ARM_NEON))
+    const auto anchor = needle[0] == needle[1] ? last : 1;
+#endif
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+    const auto wanted = _mm_set1_epi16(static_cast<short>(needle[anchor]));
+    while (count >= 32) {
+        const auto* p = text + anchor;
+        const auto matches = [wanted](const char16_t* at) {
+            return _mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(at)), wanted);
+        };
+        auto first = _mm_or_si128(matches(p), matches(p + 8));
+        auto second = _mm_or_si128(matches(p + 16), matches(p + 24));
+        if (_mm_movemask_epi8(_mm_or_si128(first, second))) break;
+        text += 32;
+        count -= 32;
+    }
     const auto head = _mm_set1_epi16(static_cast<short>(needle[0]));
     const auto tail = _mm_set1_epi16(static_cast<short>(needle[last]));
     const auto second = _mm_set1_epi16(static_cast<short>(needle[1]));
@@ -132,6 +151,15 @@ const char16_t* search_candidate(const char16_t* text, std::int32_t count,
         std::memcpy(&result, units, sizeof(result));
         return result;
     };
+    const auto wanted = vdupq_n_u16(needle[anchor]);
+    while (count >= 32) {
+        const auto* p = text + anchor;
+        auto first = vorrq_u16(vceqq_u16(load(p), wanted), vceqq_u16(load(p + 8), wanted));
+        auto second = vorrq_u16(vceqq_u16(load(p + 16), wanted), vceqq_u16(load(p + 24), wanted));
+        if (vmaxvq_u16(vorrq_u16(first, second))) break;
+        text += 32;
+        count -= 32;
+    }
     const auto head = vdupq_n_u16(needle[0]);
     const auto second = vdupq_n_u16(needle[1]);
     const auto tail = vdupq_n_u16(needle[last]);

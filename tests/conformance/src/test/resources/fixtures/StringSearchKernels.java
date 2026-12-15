@@ -49,6 +49,13 @@ public class StringSearchKernels {
         // complete match only appears after the mismatched middle unit.
         check("abXdefabcdef", "abcdef");
         check("abXdefabYdef", "abcdef");
+        for (int offset = 0; offset < 96; ++offset) {
+            String prefix = "x".repeat(offset);
+            check(prefix + "az", "az");
+            check(prefix + "aaz", "aaz");
+            check(prefix + "aax".repeat(32) + "aaab", "aaab");
+            check(prefix + "b".repeat(64) + "abcde", "abcde");
+        }
         check("zzzzzzzzzzzzzzz", "z");
         check("zzzzzzzzzzzzzzz", "zz");
         for (int i = 0; i < 400; i++) {

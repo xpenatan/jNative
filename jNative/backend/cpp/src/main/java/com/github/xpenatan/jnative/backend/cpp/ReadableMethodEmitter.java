@@ -2341,7 +2341,9 @@ final class ReadableMethodEmitter {
                 String expression;
                 if(!program.platform(owner)) {
                     effect(Expr.text(classReference(owner) + "::ensure_initialized()", JavaEffects.INITIALIZE));
-                    expression = "::jnative::allocate<" + names.className(owner) + ">()";
+                    boolean shell = backend.objectShell(program.classes().get(owner));
+                    expression = (shell ? "::jnative::allocate_shell<" : "::jnative::allocate<")
+                            + names.className(owner) + ">()";
                 }
                 else if(RuntimeLibrary.throwable(owner))
                     expression = "::jnative::allocate<::jnative::Throwable>(" + quote(owner) + ")";
@@ -4525,9 +4527,13 @@ final class ReadableMethodEmitter {
                     : "while (" + loop.header.condition(invert) + ") {");
             if(publishAtPoll) out.pollWithRoots(indent + 1);
             else out.line(indent + 1, "loop_safepoints.poll();");
-            // A reference scan with no roots to publish can run to its proved
-            // limit in a closed executable. Keep bounded kernel sizes elsewhere.
-            if(!publishAtPoll && transfer == null && guard.arrays.stream().anyMatch(a -> a.element.equals("::jnative::Object*"))) {
+            // Without a second mutator there is no asynchronous request to
+            // check halfway through a guarded reference or private int loop.
+            // Keep the bounded copy, conversion and buffer kernels unchanged.
+            boolean privateInts = guard.step == 1 && !guard.arrays.isEmpty()
+                    && guard.arrays.stream().allMatch(a -> a.confined && a.element.equals("std::int32_t"));
+            if(!publishAtPoll && transfer == null && (privateInts
+                    || guard.arrays.stream().anyMatch(a -> a.element.equals("::jnative::Object*")))) {
                 out.line(indent + 1, "const std::int32_t " + end + " = loop_safepoints.chunk_end("
                         + guard.counter.read() + ", " + span + "LL, " + guard.end + ");");
             } else {
@@ -5348,12 +5354,24 @@ final class ReadableMethodEmitter {
             for(String input : vector.inputs)
                 checks.add(vector.destination + ".object() != " + input + ".object()");
             String i = guard.counter.read();
-            String limit = vector.temporaries.isEmpty() ? " >= 4" : " > 4";
+            // Stores have unit stride, confined storage and disjoint inputs.
+            // A final vector may repeat lanes from the preceding one without
+            // affecting their values. Never read before the first iteration.
+            checks.add(end + " - " + i + " >= 4");
+            String group = name("store_four");
             line(indent, "if (" + String.join(" && ", checks) + ") {");
-            line(indent + 1, "for (; " + end + " - " + i + limit + "; " + i + " += 4) {");
+            line(indent + 1, "const auto " + group + " = [&]() {");
             for(String declaration : vector.lines) line(indent + 2, declaration);
             line(indent + 2, "(" + value + ").store(" + target + ");");
-            line(indent + 1, "}");
+            for(Step step : definitions) {
+                if(step.kind == Kind.STORE)
+                    line(indent + 2, step.local.name + " = " + vector.temporaries.get(step.local) + ".last();");
+            }
+            line(indent + 1, "};");
+            line(indent + 1, "for (; " + end + " - " + i + " > 4; " + i + " += 4) " + group + "();");
+            line(indent + 1, i + " = " + end + " - 4;");
+            line(indent + 1, group + "();");
+            line(indent + 1, i + " = " + end + ";");
             line(indent, "}");
         }
 

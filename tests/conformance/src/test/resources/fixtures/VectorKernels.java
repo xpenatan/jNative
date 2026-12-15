@@ -77,7 +77,7 @@ public class VectorKernels {
 
     public static void main(String[] args) {
         var kernels = new VectorKernels();
-        for (int size : new int[] {0, 1, 3, 4, 5, 6, 8, 63, 64, 65, 128, 130})
+        for (int size : new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 63, 64, 65, 66, 67, 68, 128, 130})
             kernels.exercise(size);
         kernels.exceptions();
     }

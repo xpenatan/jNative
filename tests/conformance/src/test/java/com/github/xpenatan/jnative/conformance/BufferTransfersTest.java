@@ -116,7 +116,7 @@ class BufferTransfersTest {
                             for(boolean alias : new boolean[]{false, true})
                                 for(boolean swap : new boolean[]{false, true})
                                     for(int gap : new int[]{-17, -8, -1, 0, 1, 8, 17})
-                                        for(int count : new int[]{0, 1, 7, 8, 9, 15, 16, 17, 20, 31, 32, 33,
+                                        for(int count : new int[]{0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 20, 31, 32, 33,
                                                 63, 64, 65, 95, 96, 97}) {
                                             %s
                                         }

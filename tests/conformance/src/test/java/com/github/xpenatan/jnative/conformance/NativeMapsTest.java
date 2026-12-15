@@ -4,6 +4,7 @@ import com.github.xpenatan.jnative.BuildType;
 import java.nio.file.*;
 import java.time.Duration;
 import java.util.*;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -11,6 +12,32 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class NativeMapsTest {
     @TempDir Path temporary;
+
+    @Test
+    void mapGrowthAcrossAllocationAndCollectionBoundaries() throws Exception {
+        Path source = temporary.resolve("MapGrowth.java");
+        try(var input = getClass().getResourceAsStream("/fixtures/MapGrowth.java")) {
+            assertNotNull(input);
+            Files.copy(input, source);
+        }
+        Path classes = temporary.resolve("classes");
+        ProcessHarness.javac(source, classes, 17);
+        var expected = ProcessHarness.run(temporary,
+                List.of(ProcessHarness.java(), "-cp", classes.toString(), "MapGrowth"), Duration.ofSeconds(30));
+        assertEquals(0, expected.exitCode(), expected.text());
+        var builder = ProcessHarness.behavioralBuilder().classpath(classes).mainClass("MapGrowth")
+                .buildRoot(temporary.resolve("out")).buildType(BuildType.RELEASE).timeout(Duration.ofMinutes(5));
+        var generation = builder.generate();
+        String hash = ProcessHarness.generatedClassSource(generation.request().generatedSourcesDirectory(), "java/util/HashMap");
+        assertTrue(hash.contains("::jnative::try_allocate_shell<"));
+        var result = builder.compile(generation);
+        assertTrue(Files.readString(temporary.resolve("out/native/jnative-sources.cmake"))
+                .contains("set(JNATIVE_SINGLE_MUTATOR ON)"));
+        for(String interval : List.of("1", "37", "100000")) {
+            assertEquals(expected, ProcessHarness.run(temporary, List.of(result.executable().toString()),
+                    Duration.ofSeconds(90), Map.of("JNATIVE_GC_INTERVAL", interval)), interval);
+        }
+    }
 
     @ParameterizedTest
     @EnumSource(BuildType.class)

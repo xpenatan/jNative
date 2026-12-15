@@ -119,7 +119,7 @@ Heap::Heap() {
 }
 Heap::~Heap() {
     for (auto object : objects_) delete object;
-    for (auto& arena : arenas_) arena->sweep(true);
+    for (auto& arena : arenas_) arena->sweep(0);
 }
 
 void Heap::attach(ThreadContext* thread) {
@@ -183,6 +183,53 @@ void Heap::poll() {
     std::unique_lock<::jnative::platform::Mutex> lock(mutex_);
     park(lock);
 }
+void Heap::sweep(std::uint8_t mark) {
+    // Reserve only for surviving queued objects. Until this succeeds, all
+    // objects still belong to their original lists/arenas and marking can unwind.
+    std::size_t survivors = 0;
+    for (auto thread : threads_)
+        for (auto object : thread->allocation_queue) survivors += object->marked == mark;
+    if (survivors > objects_.max_size() - objects_.size()) throw std::bad_alloc();
+    if (objects_.size() + survivors > objects_.capacity())
+        objects_.reserve(std::max(objects_.size() + survivors,
+                objects_.capacity() <= objects_.max_size() / 2 ? objects_.capacity() * 2 : objects_.max_size()));
+    collector_->sweeping = true;
+    std::size_t surviving_bytes = 0;
+    auto end = std::remove_if(objects_.begin(), objects_.end(), [&](Object* object) {
+        if (object->marked == mark) {
+            surviving_bytes += managed_allocation_size(object);
+            object->survived_sweep();
+            return false;
+        }
+        delete object;
+        return true;
+    });
+    objects_.erase(end, objects_.end());
+    for (auto thread : threads_) {
+        auto& pending = thread->allocation_queue;
+        total_allocations_ += thread->queued_allocations.load(std::memory_order_relaxed);
+        total_allocated_bytes_ += thread->queued_bytes.load(std::memory_order_relaxed);
+        for (auto object : pending) {
+            if (object->marked == mark) {
+                surviving_bytes += managed_allocation_size(object);
+                object->survived_sweep();
+                objects_.push_back(object);
+            } else delete object;
+        }
+        pending.clear();
+        thread->queued_allocations.store(0, std::memory_order_relaxed);
+        thread->queued_bytes.store(0, std::memory_order_relaxed);
+        thread->reported_allocations = 0;
+        thread->reported_bytes = 0;
+    }
+    retained_objects_ = objects_.size();
+    for (auto& arena : arenas_) {
+        auto live = arena->sweep(mark);
+        retained_objects_ += live.first;
+        surviving_bytes += live.second;
+    }
+    retained_bytes_ = surviving_bytes;
+}
 void Heap::collect() {
     if (!current_thread() || current_thread()->heap != this
             || current_thread()->state != ThreadState::running_managed)
@@ -203,9 +250,11 @@ void Heap::collect() {
         });
     });
     try {
-        peak_objects_ = std::max(peak_objects_, object_count());
+        const auto allocated = object_count();
+        peak_objects_ = std::max(peak_objects_, allocated);
         peak_managed_bytes_ = std::max(peak_managed_bytes_, managed_bytes());
         auto& tracer = tracer_;
+        tracer.retained_visits_ = 0;
         for (auto thread : threads_) {
             for (auto root = thread->roots; root; root = root->previous)
                 tracer.visit(root->value);
@@ -220,51 +269,13 @@ void Heap::collect() {
         for (auto entry : handles_) tracer.visit(entry.second);
         for (auto field : static_roots_) tracer.visit(field->get());
         tracer.drain();
-        // Reserve only for surviving queued objects. Until this succeeds, all
-        // objects still belong to their original lists/arenas and marking can unwind.
-        std::size_t survivors = 0;
-        for (auto thread : threads_)
-            for (auto object : thread->allocation_queue) survivors += object->marked;
-        if (survivors > objects_.max_size() - objects_.size()) throw std::bad_alloc();
-        if (objects_.size() + survivors > objects_.capacity())
-            objects_.reserve(std::max(objects_.size() + survivors,
-                    objects_.capacity() <= objects_.max_size() / 2 ? objects_.capacity() * 2 : objects_.max_size()));
-        collector_->sweeping = true;
-        std::size_t surviving_bytes = 0;
-        auto end = std::remove_if(objects_.begin(), objects_.end(), [&](Object* object) {
-            if (object->marked) {
-                surviving_bytes += managed_allocation_size(object);
-                object->marked = false;
-                return false;
-            }
-            delete object;
-            return true;
-        });
-        objects_.erase(end, objects_.end());
-        for (auto thread : threads_) {
-            auto& pending = thread->allocation_queue;
-            total_allocations_ += thread->queued_allocations.load(std::memory_order_relaxed);
-            total_allocated_bytes_ += thread->queued_bytes.load(std::memory_order_relaxed);
-            for (auto object : pending) {
-                if (object->marked) {
-                    surviving_bytes += managed_allocation_size(object);
-                    object->marked = false;
-                    objects_.push_back(object);
-                } else delete object;
-            }
-            pending.clear();
-            thread->queued_allocations.store(0, std::memory_order_relaxed);
-            thread->queued_bytes.store(0, std::memory_order_relaxed);
-            thread->reported_allocations = 0;
-            thread->reported_bytes = 0;
-        }
-        retained_objects_ = objects_.size();
-        for (auto& arena : arenas_) {
-            auto live = arena->sweep();
-            retained_objects_ += live.first;
-            surviving_bytes += live.second;
-        }
-        retained_bytes_ = surviving_bytes;
+        // We still trace every root and edge. If every allocation was
+        // already a survivor and was visited again, there is no garbage,
+        // no allocation queue to flush and no reason to scan the pages.
+        if (tracer.retained_visits_ == allocated)
+            tracer.mark_ = tracer.mark_ == 1 ? 2 : 1;
+        else
+            sweep(tracer.mark_);
         // Reuse the default allocation working set after a sweep, including
         // medium array pages. Bound the heap's total empty-page cache to 8 MiB,
         // divided among attached mutators; detached arenas retain none.
@@ -287,9 +298,9 @@ void Heap::collect() {
                 std::chrono::duration_cast<std::chrono::nanoseconds>(platform::MonotonicClock::now() - start).count()));
     } catch (...) {
         tracer_.clear();
-        for (auto object : objects_) object->marked = false;
+        for (auto object : objects_) object->marked = 0;
         for (auto thread : threads_)
-            for (auto object : thread->allocation_queue) object->marked = false;
+            for (auto object : thread->allocation_queue) object->marked = 0;
         for (auto& arena : arenas_) arena->clear_marks();
         collector_->sweeping = false;
         collecting_ = false;
@@ -965,8 +976,17 @@ ReferenceArray::ReferenceArray(std::int32_t size, const char* type, std::size_t 
 ReferenceArray::~ReferenceArray() {
     for (std::int32_t i = length; i > 0; --i) elements[i - 1].~Field();
 }
+void Tracer::visit_elements(const ReferenceArray& array) {
+    // Keep the count local while scanning an array. Children are enqueued,
+    // never drained recursively, so the total is needed only at the end.
+    const auto mark = mark_;
+    std::size_t retained = 0;
+    for (std::int32_t i = 0; i < array.length; ++i)
+        visit(array.elements[i].get(), mark, retained);
+    retained_visits_ += retained;
+}
 void ReferenceArray::trace(Tracer& tracer) {
-    for (std::int32_t i = 0; i < length; ++i) tracer.visit(elements[i].get());
+    tracer.visit_elements(*this);
 }
 Object* new_array(const char* descriptor, std::int32_t length) {
     if (length < 0) raise("java/lang/NegativeArraySizeException");

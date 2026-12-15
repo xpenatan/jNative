@@ -17,6 +17,7 @@ class Heap;
 // outlive the thread which allocated them. Only the owner or a stopped-world
 // collector mutates page lists; foreign deletion goes through a remote queue.
 class ManagedArena {
+    friend class Heap;
     friend void* managed_allocate(std::size_t bytes);
     friend void* managed_allocate(std::size_t bytes, ManagedArena* arena);
     friend std::size_t managed_allocation_size(const void* value) noexcept;
@@ -98,8 +99,11 @@ class ManagedArena {
         return shift;
 #endif
     }
+    static constexpr std::size_t small_bin(std::size_t bytes) {
+        return ((bytes < sizeof(Block*) ? sizeof(Block*) : bytes) + sizeof(Block) - 1) / 16;
+    }
     JNATIVE_FORCEINLINE void* allocate(std::size_t bytes) {
-        auto bin = (std::max<std::size_t>(bytes, sizeof(Block*)) + sizeof(Block) - 1) / 16;
+        auto bin = small_bin(bytes);
         auto stride = align_size((bin + 1) * 16);
         if (bytes > small_limit) {
             const auto required = bytes + sizeof(Block);
@@ -117,6 +121,9 @@ class ManagedArena {
         }
         Page* page = available_[bin];
         if (!page) page = acquire_page(bin, stride);
+        return take_slot(page, stride) + 1;
+    }
+    JNATIVE_FORCEINLINE Block* take_slot(Page* page, std::size_t stride) noexcept {
         Block* block;
         if (page->free) {
             block = page->free;
@@ -127,12 +134,21 @@ class ManagedArena {
             block = ::new (storage) Block{page};
         }
         if (++page->live == page->capacity) remove_available(page);
+        return block;
+    }
+    // A generated shell cannot throw or reach a safepoint before its Java
+    // constructor. Reuse either kind of available slot without page growth.
+    JNATIVE_FORCEINLINE void* try_reserve_shell(std::size_t bytes) noexcept {
+        auto* page = available_[small_bin(bytes)];
+        if (!page) return nullptr;
+        auto* block = take_slot(page, small_allocation_size(bytes));
+        block->page_flags |= 3;
         return block + 1;
     }
 public:
     static constexpr bool is_small_size(std::size_t bytes) { return bytes <= small_limit; }
     static constexpr std::size_t small_allocation_size(std::size_t bytes) {
-        return align_size(((bytes < sizeof(Block*) ? sizeof(Block*) : bytes) + sizeof(Block) - 1) / 16 * 16 + 16);
+        return align_size((small_bin(bytes) + 1) * 16);
     }
     // Protected by the heap lock, not consulted by the allocation fast path.
     bool attached = false;
@@ -157,7 +173,7 @@ public:
     static JNATIVE_FORCEINLINE void adopt_pooled(void* value, bool standard_delete) noexcept {
         (static_cast<Block*>(value) - 1)->page_flags |= standard_delete ? 3 : 1;
     }
-    std::pair<std::size_t, std::size_t> sweep(bool destroy_all = false) noexcept;
+    std::pair<std::size_t, std::size_t> sweep(std::uint8_t mark) noexcept;
     void clear_marks() noexcept;
     void trim(std::size_t keep_bytes) noexcept;
     std::size_t reserved_bytes() const noexcept { return reserved_.load(std::memory_order_relaxed); }

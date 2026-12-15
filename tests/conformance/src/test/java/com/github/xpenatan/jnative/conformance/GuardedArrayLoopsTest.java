@@ -28,6 +28,8 @@ class GuardedArrayLoopsTest {
         assertTrue(filter.contains("Int4::load("), filter);
         assertTrue(filter.contains(".object() != "), filter);
         assertTrue(filter.contains("shift_right<3>()"), filter);
+        assertTrue(filter.contains(".last()"), filter);
+        assertTrue(filter.contains("loop_safepoints.chunk_end("), filter);
         assertTrue(bodies.get("mix").contains("Int4::load("), bodies.get("mix"));
         assertFalse(bodies.get("dependent").contains("Int4::"), bodies.get("dependent"));
         assertFalse(bodies.get("strided").contains("Int4::"), bodies.get("strided"));

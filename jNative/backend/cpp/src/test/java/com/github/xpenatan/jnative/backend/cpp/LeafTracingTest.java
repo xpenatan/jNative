@@ -23,10 +23,17 @@ class LeafTracingTest {
                 class Parent { Object value; }
                 final class Child extends Parent { int x; }
                 final class Container { int[] values; }
+                final class Score extends Number {
+                    int points;
+                    public int intValue() { return points; }
+                    public long longValue() { return points; }
+                    public double doubleValue() { return points; }
+                    public float floatValue() { return points; }
+                }
                 class Open { int id; }
                 public class Graph {
                     public static void main(String[] args) {
-                        Point.shared = new Object[] {new Point(), new Parent(), new Child(), new Container(), new Open()};
+                        Point.shared = new Object[] {new Point(), new Parent(), new Child(), new Container(), new Open(), new Score()};
                     }
                 }
                 """);
@@ -37,6 +44,13 @@ class LeafTracingTest {
         var classes = new CppEmitter().emit(new BytecodeCompiler().compile(request), request);
         String leaf = "Object::set_leaf_type_id(class_id)";
         assertTrue(classes.get("classes/Point.hpp").contains(leaf));
+        String main = classes.get("classes/Graph.cpp");
+        assertTrue(classes.get("classes/Point.hpp").contains("Point() noexcept"));
+        assertTrue(main.contains("allocate_shell<::generated::Point>()"), main);
+        assertTrue(classes.get("classes/Score.hpp").contains(leaf));
+        assertTrue(main.contains("allocate_shell<::generated::Score>()"), main);
+        assertTrue(main.contains("allocate<::generated::Child>()"), main);
+        assertFalse(main.contains("allocate_shell<::generated::Child>"), main);
         for(String name : List.of("Parent", "Child", "Container", "Open")) {
             assertFalse(classes.get("classes/" + name + ".hpp").contains(leaf), name);
         }
