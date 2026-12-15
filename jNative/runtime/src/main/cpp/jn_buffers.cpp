@@ -344,7 +344,7 @@ Object* buffer_bulk(Object* object, Object* bytes, std::int32_t offset, std::int
     return buffer;
 }
 namespace {
-template<class T> void copy_reversed(const std::uint8_t* source, std::uint8_t* target,
+template<class T, bool Large> void copy_reversed(const std::uint8_t* source, std::uint8_t* target,
         std::int32_t count, bool backward) {
     auto copy = [source, target](std::int32_t index) {
         const auto offset = static_cast<std::size_t>(index) * sizeof(T);
@@ -369,9 +369,10 @@ template<class T> void copy_reversed(const std::uint8_t* source, std::uint8_t* t
                  : sizeof(T) == 4 ? vrev32q_u8(bytes) : vrev64q_u8(bytes);
         };
 #if defined(__aarch64__)
-        // Independent reversals can overlap. Load all 64 bytes before
-        // writing, including for overlapping slices with a one-byte gap.
-        for (; i <= count - 4 * lanes; i += 4 * lanes) {
+        // Only the large-copy path needs the unrolled loop. Keep a single
+        // vector loop for transfers of at most 64 elements.
+        // Read all 64 bytes before writing to potentially overlapping views.
+        for (; Large && i <= count - 4 * lanes; i += 4 * lanes) {
             const auto offset = static_cast<std::size_t>(i) * sizeof(T);
             const auto a = vld1q_u8(source + offset);
             const auto b = vld1q_u8(source + offset + 16);
@@ -405,6 +406,7 @@ template<class T> void copy_reversed(const std::uint8_t* source, std::uint8_t* t
     }
 }
 
+template<bool Large>
 inline void copy_view_chunk(std::uint8_t* output, const std::uint8_t* input,
         std::int32_t count, std::size_t width, bool swap, bool backward) {
     if (!swap) {
@@ -412,9 +414,9 @@ inline void copy_view_chunk(std::uint8_t* output, const std::uint8_t* input,
         return;
     }
     switch (width) {
-        case 2: copy_reversed<std::uint16_t>(input, output, count, backward); break;
-        case 4: copy_reversed<std::uint32_t>(input, output, count, backward); break;
-        case 8: copy_reversed<std::uint64_t>(input, output, count, backward); break;
+        case 2: copy_reversed<std::uint16_t, Large>(input, output, count, backward); break;
+        case 4: copy_reversed<std::uint32_t, Large>(input, output, count, backward); break;
+        case 8: copy_reversed<std::uint64_t, Large>(input, output, count, backward); break;
     }
 }
 
@@ -431,7 +433,7 @@ JNATIVE_NOINLINE void copy_large_view(ByteBuffer* to, ByteBuffer* from,
     for (auto remaining = count; remaining > 0;) {
         const auto size = std::min(remaining, chunk_size);
         const auto offset = static_cast<std::size_t>(backward ? remaining - size : count - remaining) * width;
-        copy_view_chunk(output + offset, input + offset, size, width, swap, backward);
+        copy_view_chunk<true>(output + offset, input + offset, size, width, swap, backward);
         remaining -= size;
         if (remaining) safepoint.poll();
     }
@@ -480,7 +482,7 @@ Object* buffer_copy(Object* target, Object* source) {
         } else {
             const bool backward = from->storage == to->storage && target_offset > source_offset
                     && target_offset - source_offset < bytes;
-            if (count <= 64) copy_view_chunk(output, input, count, width, true, backward);
+            if (count <= 64) copy_view_chunk<false>(output, input, count, width, true, backward);
             else copy_large_view(to, from, output, input, count, width, swap, backward);
         }
         from->position.set(source_position + count);
