@@ -189,6 +189,37 @@ void pressure(Heap& heap) {
     });
     { NativeRegion waiting; reattacher.join(); }
     require(reattached_pressure, "Reattached mutator ignored pressure from a previous attachment");
+
+    // A worker arriving after a whole allocation batch must see the
+    // published prefix, even when the owner has not collected or detached.
+    bool visible = false;
+    std::thread owner([&] {
+        Heap isolated;
+        ThreadContext first;
+        isolated.attach(&first);
+        isolated.collection_threshold(65);
+        allocate_shell<Cell>();
+        {
+            LocalRoot<Cell> kept(try_allocate_shell<Cell>(&first));
+            for (int i = 2; i < 64; ++i) allocate_shell<Cell>();
+            std::thread joining([&] {
+                ThreadContext second;
+                isolated.attach(&second);
+                allocate_shell<Cell>();
+                const auto full = isolated.statistics();
+                allocate_shell<Cell>();
+                const auto collected = isolated.statistics();
+                visible = full.first == 65 && full.second == 0
+                        && collected.first == 2 && collected.second == 1;
+                isolated.detach(&second);
+            });
+            { NativeRegion waiting; joining.join(); }
+            visible = visible && kept.get() && kept->value == 41 && !try_allocate_shell<Cell>(&first);
+        }
+        isolated.detach(&first);
+    });
+    { NativeRegion waiting; owner.join(); }
+    require(visible, "A joining mutator missed the earlier shell allocation batch or its live root");
 }
 
 void concurrent_pressure(Heap& heap) {

@@ -69,7 +69,11 @@ class CollectionMark {
     friend class Tracer;
     bool contains(std::uint8_t mark) const noexcept { return (bits_ & mark) != 0; }
     bool confirmed() const noexcept { return !(bits_ & unconfirmed); }
-    void visit(std::uint8_t mark) noexcept { bits_ = (bits_ & unconfirmed) | mark; }
+    void visit(std::uint8_t mark, bool counting) noexcept {
+        // A mandatory sweep will confirm every survivor. During that trace
+        // the same value can be written to fresh and previously owned slots.
+        bits_ = (counting ? bits_ & unconfirmed : unconfirmed) | mark;
+    }
     // Only the heap and arena walk can certify ownership, including when
     // clearing partial marks after a tracing failure.
     void clear_owned() noexcept { bits_ = 0; }
@@ -119,7 +123,7 @@ template<bool Count>
 JNATIVE_FORCEINLINE void Tracer::visit(Object* object, std::uint8_t mark, std::size_t& live) {
     if (object && !object->marked.contains(mark)) {
         if (Count) live += object->marked.confirmed();
-        object->marked.visit(mark);
+        object->marked.visit(mark, Count);
         // A final class with no outgoing managed edges is fully marked now.
         if (!object->trace_leaf_) work_.push_back(object);
     }
@@ -287,10 +291,9 @@ public:
     void leave_native();
     void adopt(Object* object);
     void before_allocation();
-#if defined(JNATIVE_SINGLE_MUTATOR) && JNATIVE_SINGLE_MUTATOR
-    // Before the first detach the local counters are the entire allocation
-    // pressure. Read them once. Only a nonthrowing generated shell may be
-    // constructed between reserving its slot and initializing its header.
+    // Until a second attachment, the local counters are the entire
+    // allocation pressure. A nonthrowing generated shell cannot poll
+    // between reserving its slot and initializing its header.
     JNATIVE_FORCEINLINE void* try_reserve_shell(ThreadContext* thread, std::size_t bytes) {
         const auto count = thread->queued_allocations.load(std::memory_order_relaxed);
         const auto used = thread->queued_bytes.load(std::memory_order_relaxed);
@@ -299,11 +302,16 @@ public:
                 || used >= byte_threshold_.load(std::memory_order_relaxed)) return nullptr;
         auto* storage = thread->arena->try_reserve_shell(bytes);
         if (!storage) return nullptr;
+        const auto total = used + ManagedArena::small_allocation_size(bytes);
         thread->queued_allocations.store(count + 1, std::memory_order_relaxed);
-        thread->queued_bytes.store(used + ManagedArena::small_allocation_size(bytes), std::memory_order_relaxed);
+        thread->queued_bytes.store(total, std::memory_order_relaxed);
+#if !defined(JNATIVE_SINGLE_MUTATOR) || !JNATIVE_SINGLE_MUTATOR
+        // A second thread can attach at any time. Publish the same batches
+        // as ordinary allocation, even before that first concurrent access.
+        report_pressure(thread, count + 1, total);
+#endif
         return storage;
     }
-#endif
     // Internal allocation path: the factory validated this attached context.
     // Keep context checks and page/queue growth outside the common path.
     JNATIVE_FORCEINLINE void before_allocation(ThreadContext* thread) {
@@ -352,6 +360,9 @@ private:
         // A later attachment can inherit pressure from the detached mutator.
         if (!shared_allocation_pressure_.load(std::memory_order_relaxed)) return;
 #endif
+        report_pressure(thread, count, total_bytes);
+    }
+    JNATIVE_FORCEINLINE void report_pressure(ThreadContext* thread, std::size_t count, std::size_t total_bytes) {
         const auto pending = count - thread->reported_allocations;
         if (pending == 64 || threshold_.load(std::memory_order_relaxed) < 64) {
             allocations_.fetch_add(pending, std::memory_order_relaxed);
@@ -709,16 +720,12 @@ template<class T, class... Args> T* allocate(Args&&... args) {
 // Emitted only for classes with Object as their direct C++ base. The Java
 // constructor runs separately, after this ordinary managed allocation.
 template<class T> JNATIVE_FORCEINLINE T* try_allocate_shell(ThreadContext* thread) {
-#if defined(JNATIVE_SINGLE_MUTATOR) && JNATIVE_SINGLE_MUTATOR
     static_assert(std::is_nothrow_default_constructible<T>::value
             && StandardManagedNew<T>::value && StandardManagedDelete<T>::value,
             "A fast shell must use ordinary allocation and nonthrowing construction");
     if (ManagedArena::is_small_size(sizeof(T)) && thread->arena)
         if (auto* storage = thread->heap->try_reserve_shell(thread, sizeof(T)))
             return ::new (storage) T();
-#else
-    (void)thread;
-#endif
     return nullptr;
 }
 template<class T> JNATIVE_FORCEINLINE T* allocate_shell() {
