@@ -13,14 +13,20 @@ public class ArrayList<E> extends AbstractList<E>
     private int count;
     private boolean defaultCapacity;
 
+    // A zero-length backing array has no writable slots. Initialize it only
+    // when needed, without adding a class initializer to ArrayList.add.
+    private static final class Empty {
+        private static final Object[] VALUES = new Object[0];
+    }
+
     public ArrayList() {
-        values = new Object[0];
+        values = Empty.VALUES;
         defaultCapacity = true;
     }
 
     public ArrayList(int capacity) {
         if(capacity < 0) throw new IllegalArgumentException("Negative capacity");
-        values = new Object[capacity];
+        values = capacity == 0 ? Empty.VALUES : new Object[capacity];
     }
 
     public ArrayList(Collection<? extends E> other) {

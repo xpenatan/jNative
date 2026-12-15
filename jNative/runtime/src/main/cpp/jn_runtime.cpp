@@ -188,7 +188,7 @@ void Heap::sweep(std::uint8_t mark) {
     // objects still belong to their original lists/arenas and marking can unwind.
     std::size_t survivors = 0;
     for (auto thread : threads_)
-        for (auto object : thread->allocation_queue) survivors += object->marked == mark;
+        for (auto object : thread->allocation_queue) survivors += object->marked.contains(mark);
     if (survivors > objects_.max_size() - objects_.size()) throw std::bad_alloc();
     if (objects_.size() + survivors > objects_.capacity())
         objects_.reserve(std::max(objects_.size() + survivors,
@@ -196,9 +196,9 @@ void Heap::sweep(std::uint8_t mark) {
     collector_->sweeping = true;
     std::size_t surviving_bytes = 0;
     auto end = std::remove_if(objects_.begin(), objects_.end(), [&](Object* object) {
-        if (object->marked == mark) {
+        if (object->marked.contains(mark)) {
             surviving_bytes += managed_allocation_size(object);
-            object->survived_sweep();
+            object->marked.clear_owned();
             return false;
         }
         delete object;
@@ -210,9 +210,9 @@ void Heap::sweep(std::uint8_t mark) {
         total_allocations_ += thread->queued_allocations.load(std::memory_order_relaxed);
         total_allocated_bytes_ += thread->queued_bytes.load(std::memory_order_relaxed);
         for (auto object : pending) {
-            if (object->marked == mark) {
+            if (object->marked.contains(mark)) {
                 surviving_bytes += managed_allocation_size(object);
-                object->survived_sweep();
+                object->marked.clear_owned();
                 objects_.push_back(object);
             } else delete object;
         }
@@ -254,7 +254,8 @@ void Heap::collect() {
         peak_objects_ = std::max(peak_objects_, allocated);
         peak_managed_bytes_ = std::max(peak_managed_bytes_, managed_bytes());
         auto& tracer = tracer_;
-        tracer.retained_visits_ = 0;
+        tracer.live_ = 0;
+        tracer.count_live_ = allocated == retained_objects_;
         for (auto thread : threads_) {
             for (auto root = thread->roots; root; root = root->previous)
                 tracer.visit(root->value);
@@ -269,13 +270,10 @@ void Heap::collect() {
         for (auto entry : handles_) tracer.visit(entry.second);
         for (auto field : static_roots_) tracer.visit(field->get());
         tracer.drain();
-        // We still trace every root and edge. If every allocation was
-        // already a survivor and was visited again, there is no garbage,
-        // no allocation queue to flush and no reason to scan the pages.
-        if (tracer.retained_visits_ == allocated)
-            tracer.mark_ = tracer.mark_ == 1 ? 2 : 1;
-        else
-            sweep(tracer.mark_);
+        // We still trace every root and edge. A pending allocation always
+        // needs a sweep to settle the queues, byte budgets and statistics.
+        if (!tracer.count_live_ || tracer.live_ != allocated) sweep(tracer.mark_);
+        tracer.mark_ = tracer.mark_ == 1 ? 2 : 1;
         // Reuse the default allocation working set after a sweep, including
         // medium array pages. Bound the heap's total empty-page cache to 8 MiB,
         // divided among attached mutators; detached arenas retain none.
@@ -298,9 +296,9 @@ void Heap::collect() {
                 std::chrono::duration_cast<std::chrono::nanoseconds>(platform::MonotonicClock::now() - start).count()));
     } catch (...) {
         tracer_.clear();
-        for (auto object : objects_) object->marked = 0;
+        for (auto object : objects_) object->marked.clear_owned();
         for (auto thread : threads_)
-            for (auto object : thread->allocation_queue) object->marked = 0;
+            for (auto object : thread->allocation_queue) object->marked.clear_owned();
         for (auto& arena : arenas_) arena->clear_marks();
         collector_->sweeping = false;
         collecting_ = false;
@@ -977,13 +975,18 @@ ReferenceArray::~ReferenceArray() {
     for (std::int32_t i = length; i > 0; --i) elements[i - 1].~Field();
 }
 void Tracer::visit_elements(const ReferenceArray& array) {
-    // Keep the count local while scanning an array. Children are enqueued,
-    // never drained recursively, so the total is needed only at the end.
+    // A collection with pending allocations always sweeps. Keep counting
+    // out of that inner loop, and use one local count for stable heaps.
     const auto mark = mark_;
-    std::size_t retained = 0;
-    for (std::int32_t i = 0; i < array.length; ++i)
-        visit(array.elements[i].get(), mark, retained);
-    retained_visits_ += retained;
+    std::size_t live = 0;
+    if (count_live_) {
+        for (std::int32_t i = 0; i < array.length; ++i)
+            visit<true>(array.elements[i].get(), mark, live);
+        live_ += live;
+    } else {
+        for (std::int32_t i = 0; i < array.length; ++i)
+            visit<false>(array.elements[i].get(), mark, live);
+    }
 }
 void ReferenceArray::trace(Tracer& tracer) {
     tracer.visit_elements(*this);

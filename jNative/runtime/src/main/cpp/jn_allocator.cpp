@@ -105,7 +105,7 @@ std::pair<std::size_t, std::size_t> ManagedArena::sweep(std::uint8_t mark) noexc
             auto tail = reinterpret_cast<Block*>(storage + (page->used - 1) * page->stride);
             if (!tail->standard_delete()) break;
             auto object = static_cast<Object*>(static_cast<void*>(tail + 1));
-            if (mark && object->marked == mark) break;
+            if (object->marked.contains(mark)) break;
             object->~Object();
             --page->used;
             if (page->live-- == page->capacity) add_available(page);
@@ -114,8 +114,8 @@ std::pair<std::size_t, std::size_t> ManagedArena::sweep(std::uint8_t mark) noexc
             auto block = reinterpret_cast<Block*>(storage);
             if (!block->owned()) continue;
             auto object = static_cast<Object*>(static_cast<void*>(block + 1));
-            if (mark && object->marked == mark) {
-                object->survived_sweep();
+            if (object->marked.contains(mark)) {
+                object->marked.clear_owned();
                 ++count;
                 bytes += page->stride;
             } else if (block->standard_delete()) {
@@ -144,7 +144,7 @@ void ManagedArena::clear_marks() noexcept {
         auto storage = reinterpret_cast<unsigned char*>(page) + sizeof(Page) + (alignment - sizeof(Block));
         for (std::size_t i = 0; i < page->used; ++i, storage += page->stride) {
             auto block = reinterpret_cast<Block*>(storage);
-            if (block->owned()) static_cast<Object*>(static_cast<void*>(block + 1))->marked = 0;
+            if (block->owned()) static_cast<Object*>(static_cast<void*>(block + 1))->marked.clear_owned();
         }
     }
 }

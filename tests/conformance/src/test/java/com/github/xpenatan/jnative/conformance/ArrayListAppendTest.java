@@ -76,6 +76,20 @@ class ArrayListAppendTest {
                         System.out.println(list.size());
                     }
                     public static void main(String[] args) {
+                        var empty = new ArrayList<String>();
+                        var zero = new ArrayList<String>(0);
+                        var untouched = empty.iterator();
+                        empty.ensureCapacity(10);
+                        zero.add("first");
+                        System.gc();
+                        if(untouched.hasNext() || !empty.isEmpty()) throw new AssertionError();
+                        empty.add("other");
+                        if(!"first".equals(zero.get(0))) throw new AssertionError();
+                        var explicit = new ArrayList<String>(0);
+                        var invalidated = explicit.iterator();
+                        explicit.ensureCapacity(1);
+                        try { invalidated.next(); throw new AssertionError(); }
+                        catch (ConcurrentModificationException expected) {}
                         check(new ArrayList<>());
                         check(new ArrayList<>(0));
                         check(new ArrayList<>(1));

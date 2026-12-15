@@ -4527,12 +4527,15 @@ final class ReadableMethodEmitter {
                     : "while (" + loop.header.condition(invert) + ") {");
             if(publishAtPoll) out.pollWithRoots(indent + 1);
             else out.line(indent + 1, "loop_safepoints.poll();");
+            ArrayCursor cursor = headerUpdate ? out.arrayCursor(guard, counted, indent + 1) : null;
+            FloatIntSum reduction = headerUpdate && cursor == null ? out.floatIntSum(loop, guard, counted) : null;
             // Without a second mutator there is no asynchronous request to
-            // check halfway through a guarded reference or private int loop.
-            // Keep the bounded copy, conversion and buffer kernels unchanged.
+            // check halfway through these range-proven loops. A float-to-int
+            // sum of at most INT_MAX elements always fits its int64 subtotal.
+            // Leave copying and cursor transfers bounded.
             boolean privateInts = guard.step == 1 && !guard.arrays.isEmpty()
                     && guard.arrays.stream().allMatch(a -> a.confined && a.element.equals("std::int32_t"));
-            if(!publishAtPoll && transfer == null && (privateInts
+            if(!publishAtPoll && transfer == null && (privateInts || reduction != null
                     || guard.arrays.stream().anyMatch(a -> a.element.equals("::jnative::Object*")))) {
                 out.line(indent + 1, "const std::int32_t " + end + " = loop_safepoints.chunk_end("
                         + guard.counter.read() + ", " + span + "LL, " + guard.end + ");");
@@ -4541,10 +4544,8 @@ final class ReadableMethodEmitter {
                         + " = static_cast<std::int32_t>(std::min<std::int64_t>(static_cast<std::int64_t>("
                         + guard.counter.read() + ") + " + span + "LL, " + guard.end + "));");
             }
-            ArrayCursor cursor = headerUpdate ? out.arrayCursor(guard, counted, indent + 1) : null;
             Local sum = cursor == null ? null : cursor.prefixAccumulator(loop, counted);
             String gather = cursor == null ? null : out.indexedSum(loop, counted, cursor, end);
-            FloatIntSum reduction = headerUpdate && cursor == null ? out.floatIntSum(loop, guard, counted) : null;
             if(transfer != null) {
                 out.line(indent + 1, transfer);
                 out.line(indent + 1, guard.counter.name + " = " + end + ";");

@@ -476,9 +476,11 @@ void arena_ownership(Heap& heap) {
         LocalRoot<FailingTrace> duplicate(parent.get());
         for (int i = 0; i < 5; ++i) heap.collect();
         require(heap.statistics().first == 2, "Repeated roots double-counted an object");
+        Cell external;
+        LocalRoot<Cell> borrowed(&external);
         parent->child = nullptr;
         heap.collect();
-        require(heap.statistics().first == 1, "Previous mark retained an unreachable child");
+        require(heap.statistics().first == 1, "External root or previous mark retained an unreachable child");
         heap.collect();
         parent->fail = true;
         rejected = false;

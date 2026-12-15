@@ -33,23 +33,42 @@ final class ReferenceStores {
     ReferenceStores(Program program, OwnedArrays ownership) {
         this.program = program;
         Set<FieldId> fields = new HashSet<>();
+        Set<FieldId> constants = new HashSet<>();
         for(var owner : program.classes().values())
-            for(var field : owner.fields)
-                if(field.desc.equals("[Ljava/lang/Object;") && ownership.plainField(owner.name, field))
-                    fields.add(new FieldId(owner.name, field.name, field.desc));
+            for(var field : owner.fields) {
+                if(!field.desc.equals("[Ljava/lang/Object;")) continue;
+                FieldId id = new FieldId(owner.name, field.name, field.desc);
+                if(ownership.plainField(owner.name, field)) fields.add(id);
+                int required = ACC_PRIVATE | ACC_STATIC | ACC_FINAL;
+                if((field.access & (required | ACC_VOLATILE)) == required
+                        && ownership.singleEntryThread() && !program.reflection().fields().contains(id))
+                    constants.add(id);
+            }
         // Even runtime-only field adapters can assign arbitrary callback results.
         for(var method : program.methods().values())
             if(method.nativeBinding() != null)
-                for(var field : method.nativeBinding().fields())
-                    fields.remove(declaration(new FieldId(field.owner(), field.name(), field.descriptor())));
+                for(var field : method.nativeBinding().fields()) {
+                    FieldId id = declaration(new FieldId(field.owner(), field.name(), field.descriptor()));
+                    fields.remove(id);
+                    constants.remove(id);
+                }
 
+        // Prove static array sources independently before using them in
+        // instance initializers. A final Object[] may still hold a String[].
+        proveAssignments(constants, PUTSTATIC, Set.of());
+        proveAssignments(fields, PUTFIELD, constants);
+        selectStores(fields);
+    }
+
+    private void proveAssignments(Set<FieldId> fields, int opcode, Set<FieldId> sources) {
+        if(fields.isEmpty()) return;
         Set<FieldId> invalid = new HashSet<>();
         for(var method : program.methods().values()) {
-            if(!writesCandidate(method.bytecode(), fields)) continue;
-            Frame<BasicValue>[] frames = analyze(method, Set.of());
+            if(!writesCandidate(method.bytecode(), fields, opcode)) continue;
+            Frame<BasicValue>[] frames = analyze(method, sources);
             for(int i = 0; i < method.bytecode().instructions.size(); i++) {
                 AbstractInsnNode instruction = method.bytecode().instructions.get(i);
-                if(!(instruction instanceof FieldInsnNode field) || field.getOpcode() != PUTFIELD) continue;
+                if(!(instruction instanceof FieldInsnNode field) || field.getOpcode() != opcode) continue;
                 FieldId id = id(field);
                 if(!fields.contains(id)) continue;
                 // Prove every reachable assignment independently, without relying on
@@ -62,6 +81,9 @@ final class ReferenceStores {
             }
         }
         fields.removeAll(invalid);
+    }
+
+    private void selectStores(Set<FieldId> fields) {
         for(var method : program.methods().values()) {
             boolean present = false;
             for(AbstractInsnNode instruction : method.bytecode().instructions)
@@ -89,9 +111,9 @@ final class ReferenceStores {
         return stores.getOrDefault(method, Set.of()).contains(instruction);
     }
 
-    private boolean writesCandidate(MethodNode method, Set<FieldId> fields) {
+    private boolean writesCandidate(MethodNode method, Set<FieldId> fields, int opcode) {
         for(AbstractInsnNode instruction : method.instructions)
-            if(instruction instanceof FieldInsnNode field && field.getOpcode() == PUTFIELD
+            if(instruction instanceof FieldInsnNode field && field.getOpcode() == opcode
                     && fields.contains(id(field))) return true;
         return false;
     }
@@ -133,6 +155,8 @@ final class ReferenceStores {
 
         @Override
         public BasicValue newOperation(AbstractInsnNode instruction) throws AnalyzerException {
+            if(instruction instanceof FieldInsnNode field && field.getOpcode() == GETSTATIC
+                    && fields.contains(new FieldId(field.owner, field.name, field.desc))) return OBJECT_ARRAY;
             return instruction.getOpcode() == ACONST_NULL ? NULL_VALUE : super.newOperation(instruction);
         }
 

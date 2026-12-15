@@ -22,8 +22,8 @@ record BenchmarkCalibration(boolean enabled, long targetNanos, long maximumNanos
             throw new IllegalArgumentException("Calibration maxSetupMiB must be between 1 and 4096");
         if(maximumAttempts < 1 || maximumAttempts > 12)
             throw new IllegalArgumentException("Calibration maxAttempts must be between 1 and 12");
-        if(batchBudgetNanos != 0 && (batchBudgetNanos < maximumNanos || batchBudgetNanos > 120_000_000_000L))
-            throw new IllegalArgumentException("maxBatchMillis must be zero or between maxSampleMillis and 120000");
+        if(batchBudgetNanos != 0 && (batchBudgetNanos < maximumNanos || batchBudgetNanos > 300_000_000_000L))
+            throw new IllegalArgumentException("maxBatchMillis must be zero or between maxSampleMillis and 300000");
     }
 
     static BenchmarkCalibration from(Properties configuration) {

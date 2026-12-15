@@ -107,7 +107,7 @@ Configure repetition with:
 | --- | ---: | --- |
 | `comparisonMinSampleMillis` | 100 | Target duration for the fastest implementation |
 | `comparisonMaxSampleMillis` | 2000 | Pilot budget for the slowest implementation, up to 30000 ms |
-| `comparisonMaxBatchMillis` | 0 | Optional time budget for totals of repeated samples. Zero disables batching. Otherwise use at least the sample budget and at most 120000 ms. |
+| `comparisonMaxBatchMillis` | 0 | Optional time budget for totals of repeated samples. Zero disables batching. Otherwise use at least the sample budget and at most 300000 ms. Reserve long budgets for narrowly filtered cases where one implementation needs substantially more time to complete the same work. |
 | `comparisonMaxSetupMiB` | 64 | Estimated round-scaled cold-hash input budget |
 | `comparisonCalibrate` | true | Set false to retain explicitly configured/default rounds |
 

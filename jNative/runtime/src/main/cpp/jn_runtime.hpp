@@ -48,13 +48,33 @@ class Tracer {
     friend class Heap;
     std::vector<Object*> work_;
     std::uint8_t mark_ = 1;
-    std::size_t retained_visits_ = 0;
-    void visit(Object* object, std::uint8_t mark, std::size_t& retained);
+    bool count_live_ = false;
+    std::size_t live_ = 0;
+    template<bool Count> void visit(Object* object, std::uint8_t mark, std::size_t& live);
 public:
-    void visit(Object* object) { visit(object, mark_, retained_visits_); }
+    void visit(Object* object) { visit<true>(object, mark_, live_); }
     void visit_elements(const ReferenceArray& array);
     void drain();
     void clear() noexcept { work_.clear(); }
+};
+
+// Two alternating visit bits suffice because only a fully live collection
+// can leave marks in place. A third bit distinguishes new and external
+// objects until the collector has found them in its own allocation lists.
+class CollectionMark {
+    static constexpr std::uint8_t unconfirmed = 4;
+    std::uint8_t bits_ = unconfirmed;
+    friend class Heap;
+    friend class ManagedArena;
+    friend class Tracer;
+    bool contains(std::uint8_t mark) const noexcept { return (bits_ & mark) != 0; }
+    bool confirmed() const noexcept { return !(bits_ & unconfirmed); }
+    void visit(std::uint8_t mark) noexcept { bits_ = (bits_ & unconfirmed) | mark; }
+    // Only the heap and arena walk can certify ownership, including when
+    // clearing partial marks after a tracing failure.
+    void clear_owned() noexcept { bits_ = 0; }
+public:
+    explicit operator bool() const noexcept { return contains(3); }
 };
 
 // A C++ shell is allocated before Java <init> runs. Trace only managed edges.
@@ -67,19 +87,10 @@ public:
     // The concrete array constructor fixes this tag; accesses still check it.
     const char array_kind;
     const RuntimeKind runtime_kind;
-    // Zero is clear. Only a fully live collection can leave the previous
-    // mark in place, so two alternating nonzero marks suffice.
-    std::uint8_t marked = 0;
+    CollectionMark marked;
 private:
     friend class Tracer;
-    friend class Heap;
-    friend class ManagedArena;
-    enum : std::uint8_t { retained = 1, leaf = 2 };
-    std::uint8_t trace_flags_ = 0;
-    void survived_sweep() noexcept {
-        marked = 0;
-        trace_flags_ |= retained;
-    }
+    bool trace_leaf_ = false;
     std::uint32_t generated_type_id_ = 0;
 protected:
     // Shell construction finishes before Java constructors or managed publication.
@@ -87,7 +98,7 @@ protected:
     void set_type_id(std::uint32_t value) { generated_type_id_ = value; }
     void set_leaf_type_id(std::uint32_t value) {
         generated_type_id_ = value;
-        trace_flags_ |= leaf;
+        trace_leaf_ = true;
     }
 public:
     explicit Object(char array_kind = 0, RuntimeKind kind = RuntimeKind::object) noexcept
@@ -104,14 +115,13 @@ public:
     virtual ~Object();
 };
 
-JNATIVE_FORCEINLINE void Tracer::visit(Object* object, std::uint8_t mark, std::size_t& retained) {
-    if (object && object->marked != mark) {
-        object->marked = mark;
-        // Only a previous sweep can certify membership. Newly constructed
-        // objects and external roots cannot mask unreachable survivors.
-        retained += object->trace_flags_ & Object::retained;
+template<bool Count>
+JNATIVE_FORCEINLINE void Tracer::visit(Object* object, std::uint8_t mark, std::size_t& live) {
+    if (object && !object->marked.contains(mark)) {
+        if (Count) live += object->marked.confirmed();
+        object->marked.visit(mark);
         // A final class with no outgoing managed edges is fully marked now.
-        if (!(object->trace_flags_ & Object::leaf)) work_.push_back(object);
+        if (!object->trace_leaf_) work_.push_back(object);
     }
 }
 
@@ -1031,6 +1041,17 @@ inline Sum sum_float_as_int(Sum initial, const Storage* input, std::int32_t coun
     total = _mm_cvtsi128_si64(_mm_add_epi64(sums, _mm_srli_si128(sums, 8)));
 #elif !defined(JNATIVE_PORTABLE_FLOAT_TO_INTEGER) && defined(__ARM_NEON)
     int64x2_t sums = vdupq_n_s64(0);
+    // Independent accumulators keep consecutive conversions from waiting
+    // on the previous widening add. Both loads support unaligned views.
+    int64x2_t alternate = vdupq_n_s64(0);
+    for (; count >= 8; count -= 8, input += 8 * stride) {
+        float32x4_t first, second;
+        std::memcpy(&first, input, sizeof(first));
+        std::memcpy(&second, input + 4 * stride, sizeof(second));
+        sums = vpadalq_s32(sums, vcvtq_s32_f32(first));
+        alternate = vpadalq_s32(alternate, vcvtq_s32_f32(second));
+    }
+    sums = vaddq_s64(sums, alternate);
     for (; count >= 4; count -= 4, input += 4 * stride) {
         float32x4_t values;
         std::memcpy(&values, input, sizeof(values));

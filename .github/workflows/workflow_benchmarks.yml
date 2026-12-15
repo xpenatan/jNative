@@ -22,7 +22,7 @@ on:
         type: number
         default: 2000
       max_batch_millis:
-        description: Budget for totals of repeated samples (0 disables batching, up to 120000)
+        description: Budget for totals of repeated samples (0 disables batching, up to 300000)
         type: number
         default: 0
 

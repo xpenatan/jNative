@@ -40,6 +40,7 @@ class IndexedBufferLoopsTest {
         for (String name : List.of("sumInts", "sumWrapped")) {
             String body = bodies.get(name);
             assertTrue(body.contains("::jnative::sum_float_as_int("), body);
+            assertTrue(body.contains("loop_safepoints.chunk_end("), body);
             assertTrue(body.contains("loop_safepoints.poll()"), body);
             assertTrue(body.contains("platform_FloatBuffer_get_"), body);
         }

@@ -27,7 +27,13 @@ class BenchmarkCalibrationTest {
         assertEquals(646, extended.processTimeoutSeconds(5));
         assertArrayEquals(new double[]{6, 15}, BenchmarkScores.measurements(new double[]{1, 2, 3, 4, 5, 6}, 3));
         assertThrows(IllegalArgumentException.class, () -> BenchmarkScores.measurements(new double[]{1, 2, 3}, 2));
-        configuration.setProperty("calibration.maxBatchMillis", "120001");
+        // A slow comparator can need more than two minutes of matching
+        // work before the fastest implementation reaches the 100 ms floor.
+        configuration.setProperty("calibration.maxBatchMillis", "300000");
+        var asymmetric = BenchmarkCalibration.from(configuration);
+        assertEquals(148, asymmetric.batchSize(850_000, 1_700_000_000));
+        assertEquals(1546, asymmetric.processTimeoutSeconds(5));
+        configuration.setProperty("calibration.maxBatchMillis", "300001");
         assertThrows(IllegalArgumentException.class, () -> BenchmarkCalibration.from(configuration));
     }
 
