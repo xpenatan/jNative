@@ -20,6 +20,8 @@ jobs:
   platforms:
     name: Verify release platforms
     uses: ./.github/workflows/workflow_examples.yml
+    with:
+      runPlatformTests: true
 
   release:
     name: Build and Publish Release

@@ -34,9 +34,9 @@ safe ranges.
 ## Maven snapshots
 
 On each push to `master`, the [Snapshot workflow](.github/workflows/workflow_snapshot.yml)
-runs the platform checks for that commit. The publishing job starts only
+runs the examples and `checkLibrary` for that commit. The publishing job starts only
 after all three runners succeed. Manual snapshot runs have the same checks.
-Other branches, tags and pull requests run the platform checks independently.
+Other branches, tags and pull requests run those checks independently.
 
 jNative publishes snapshots to the [Central snapshot repository](https://central.sonatype.com/repository/maven-snapshots/)
 using the first seven characters of the Git commit hash followed by `-SNAPSHOT`.
@@ -130,7 +130,7 @@ with `NativeBuilder.platform(...)`. The CLI accepts the same targets as `--platf
 
 The [Platform examples workflow](.github/workflows/workflow_examples.yml)
 uses three jobs in parallel. Each job builds the project, runs the Release
-examples and runs `checkLibrary` and `:jNative:core:platformTest` on the same machine.
+examples and runs `checkLibrary` on the same machine.
 
 | Runner | Example checks |
 | --- | --- |
@@ -140,10 +140,15 @@ examples and runs `checkLibrary` and `:jNative:core:platformTest` on the same ma
 
 Each runnable target checks all eight examples and decodes crashes from
 the main and worker threads. Both mobile ARM64 checks are build-only.
-The tests cover the library, Debug and Release C++ runtime contracts,
-C++11 and C++17, and focused JVM comparisons for reflection, garbage
-collection, threads, arrays and buffers. Manual releases require all
-three jobs to pass before staging or publishing.
+`checkLibrary` runs the library tests, including `:jNative:core:fastTest`,
+and the Debug and Release C++ runtime contracts.
+
+Releases also require `:jNative:core:platformTest` on all three hosts before
+staging or publishing. It checks C++11 and C++17 and compares generated
+programs with the JVM for reflection, garbage collection, threads, arrays
+and buffers. To run these tests without publishing, open
+[Platform examples](https://github.com/xpenatan/jNative/actions/workflows/workflow_examples.yml),
+choose **Run workflow** and leave **Run native platform tests on all three hosts** checked.
 
 Run [Benchmarks](.github/workflows/workflow_benchmarks.yml) manually to
 measure a selected platform. See the [benchmark options](benchmarks/README.md#github-actions).
@@ -153,13 +158,12 @@ Run the desktop checks locally from the repository root. On Windows use
 `verify_host`.
 
 ```text
-./gradlew verify_host checkLibrary :jNative:core:platformTest -PnativeBuildType=RELEASE
+./gradlew verify_host checkLibrary -PnativeBuildType=RELEASE
+./gradlew :jNative:core:platformTest
 ```
 
-`checkLibrary` runs the library tests, including `:jNative:core:fastTest`,
-and the C++ runtime contracts.
-`:jNative:core:platformTest` selects the native checks used by the platform
-workflow. The full `:jNative:core:test` suite builds many native executables.
+The first command runs the desktop snapshot checks. The second runs the
+additional release tests. The full `:jNative:core:test` suite builds many native executables.
 Use JUnit filters to run individual checks.
 
 ```text

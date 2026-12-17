@@ -62,7 +62,6 @@ jobs:
           git check-ref-format "refs/tags/$version"
           echo "value=$version" >> "$GITHUB_OUTPUT"
 
-      # Both callers require checkLibrary and platformTest before publication.
       - name: Prepare release staging files
         if: ${{ inputs.isRelease }}
         env:

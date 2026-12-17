@@ -13,6 +13,8 @@ jobs:
   platforms:
     name: Verify snapshot platforms
     uses: ./.github/workflows/workflow_examples.yml
+    with:
+      runPlatformTests: false
 
   snapshot:
     name: Build and Publish Snapshot

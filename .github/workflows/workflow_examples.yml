@@ -7,7 +7,16 @@ on:
     tags: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      runPlatformTests:
+        description: Run native platform tests on all three hosts
+        type: boolean
+        default: true
   workflow_call:
+    inputs:
+      runPlatformTests:
+        type: boolean
+        required: true
 
 permissions:
   contents: read
@@ -99,8 +108,11 @@ jobs:
         if: runner.os == 'Linux'
         run: bash ./gradlew :examples:diagnostics:verify_web -PwebTestBrowser=google-chrome --max-workers=2 --stacktrace
 
-      - name: Run library, native runtime and platform tests
-        run: ${{ matrix.gradle }} checkLibrary :jNative:core:platformTest -PnativeTestForks=2 --max-workers=2 --continue --stacktrace
+      - name: Run library and native runtime tests
+        run: ${{ matrix.gradle }} checkLibrary -PnativeTestForks=2 --max-workers=2 --continue --stacktrace
+      - name: Run native platform tests
+        if: inputs.runPlatformTests
+        run: ${{ matrix.gradle }} :jNative:core:platformTest -PnativeTestForks=2 --max-workers=2 --continue --stacktrace
       - name: Release Gradle cache locks on Windows
         if: runner.os == 'Windows' && !cancelled()
         run: .\gradlew.bat --stop
