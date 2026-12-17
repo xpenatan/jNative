@@ -9,13 +9,17 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: jnative-snapshot-publishing
-  cancel-in-progress: false
-
 jobs:
+  platforms:
+    name: Verify snapshot platforms
+    uses: ./.github/workflows/workflow_examples.yml
+
   snapshot:
     name: Build and Publish Snapshot
+    needs: platforms
+    concurrency:
+      group: jnative-snapshot-publishing
+      cancel-in-progress: false
     uses: ./.github/workflows/workflow_build_and_upload.yml
     with:
       isRelease: false

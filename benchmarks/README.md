@@ -53,6 +53,19 @@ reference and typed-array allocation, list/map growth, cold string hashing and
 string searches. Timers exclude string input preparation and output. They
 include allocation and collection growth when measuring those operations.
 
+### GitHub Actions
+
+Open [Benchmarks](https://github.com/xpenatan/jNative/actions/workflows/workflow_benchmarks.yml)
+and choose **Run workflow**. Select Linux, Windows, macOS, web, Android
+emulator or iOS Simulator. Each run uses one target. Desktop includes
+Native Image. Web and mobile run the generated and handwritten programs.
+
+The default runs the `algorithms` suite with three processes per implementation.
+Enter a different suite name or `all`, and set the case filter to a regular
+expression such as `prefix-sum:4096`. The log includes the verified timings
+in milliseconds. Pushes, pull requests and snapshot publication do not
+start benchmarks.
+
 ### Web and mobile
 
 Run a single case first. Give each run a new name. Omit `comparisonCases`

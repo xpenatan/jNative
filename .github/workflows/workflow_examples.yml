@@ -1,6 +1,13 @@
 name: Platform examples
 
-on: [push, pull_request, workflow_dispatch, workflow_call]
+on:
+  push:
+    # Snapshot calls this workflow for master before it can publish.
+    branches-ignore: [master]
+    tags: ['**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -11,118 +18,30 @@ concurrency:
 
 env:
   ORG_GRADLE_PROJECT_mavenCentralMirror: https://maven-central.storage-download.googleapis.com/maven2/
+  ORG_GRADLE_PROJECT_nativeBuildType: RELEASE
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
 
 jobs:
-  examples:
+  platforms:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: Windows x64
-            runner: windows-2022
-            target: windows
-            command: .\gradlew.bat verify_host --parallel
-          - name: Linux x64
-            runner: ubuntu-24.04
-            target: linux
-            command: bash ./gradlew verify_host --parallel
-          - name: macOS
-            runner: macos-15
-            target: macos
-            command: bash ./gradlew verify_macos --parallel
-          - name: iOS Simulator
-            runner: macos-15
-            target: simulator
-            command: bash ./gradlew verify_ios_simulator
-          - name: iPhoneOS ARM64 compile and link
-            runner: macos-15
-            target: iphoneos
-            command: bash ./gradlew build_ios :examples:portability:verify_ios_host
-          - name: Android emulator and ARM64 build
-            runner: ubuntu-24.04
-            target: android
-          - name: WebAssembly in Chrome
-            runner: ubuntu-24.04
-            target: web
-            command: bash ./gradlew :examples:diagnostics:verify_web -PwebTestBrowser=google-chrome
-    env:
-      CMAKE_BUILD_PARALLEL_LEVEL: '3'
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '25'
-          cache: gradle
-      - name: Select MinGW and its symbol tools
-        if: matrix.target == 'windows'
-        run: |
-          $bin = Split-Path (Get-Command mingw32-make.exe -ErrorAction Stop).Source
-          $bin >> $env:GITHUB_PATH
-      - name: Install Emscripten
-        if: matrix.target == 'web'
-        uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
-        with:
-          version: '7.0.3'
-      - name: Boot an iPhone simulator
-        if: matrix.target == 'simulator'
-        run: |
-          udid=$(xcrun simctl list devices available --json | jq -er 'first(.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone")) | .udid)')
-          xcrun simctl bootstatus "$udid" -b
-          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
-      - name: Validate examples
-        if: matrix.target != 'android'
-        run: ${{ matrix.command }} -PnativeBuildType=RELEASE --max-workers=2 --stacktrace
-      - name: Enable Android emulator acceleration and select the NDK
-        if: matrix.target == 'android'
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
-      - name: Run all examples on Android and build them for ARM64
-        if: matrix.target == 'android'
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        with:
-          api-level: 36
-          arch: x86_64
-          target: google_apis
-          ndk: 29.0.14206865
-          script: bash ./gradlew verify_android build_android -PnativeBuildType=RELEASE --max-workers=2 --stacktrace
-
-  contracts:
-    name: ${{ matrix.name }} library and runtime tests
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Isolate long chains of native child processes on separate hosts.
-          # The two groups together select the same tests as platformTest.
-          - name: Windows 2025 runtime
+          - name: Windows
             runner: windows-2025
             gradle: .\gradlew.bat
-            tasks: checkLibrary :jNative:core:platformTest -PplatformTestGroup=runtime
-          - name: Windows 2022 compiler
-            runner: windows-2022
-            gradle: .\gradlew.bat
-            tasks: :jNative:core:platformTest -PplatformTestGroup=compiler
-          - name: Linux
+            examples: verify_host
+          - name: Linux, Android and web
             runner: ubuntu-24.04
             gradle: bash ./gradlew
-            tasks: checkLibrary :jNative:core:platformTest
-          - name: macOS
+            examples: verify_host
+          - name: macOS and iOS
             runner: macos-15
             gradle: bash ./gradlew
-            tasks: checkLibrary :jNative:core:platformTest
-    env:
-      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+            examples: verify_macos
     steps:
       - uses: actions/checkout@v6
         with:
@@ -137,5 +56,51 @@ jobs:
         run: |
           $bin = Split-Path (Get-Command mingw32-make.exe -ErrorAction Stop).Source
           $bin >> $env:GITHUB_PATH
-      - name: Check library modules and compare generated programs with the JVM
-        run: ${{ matrix.gradle }} ${{ matrix.tasks }} --max-workers=2 --continue --stacktrace
+
+      - name: Build libraries and examples
+        run: ${{ matrix.gradle }} assemble --max-workers=2 --stacktrace
+      - name: Run and verify desktop examples
+        run: ${{ matrix.gradle }} ${{ matrix.examples }} --parallel --max-workers=2 --stacktrace
+
+      - name: Build and link iPhoneOS ARM64 examples
+        if: runner.os == 'macOS'
+        run: bash ./gradlew build_ios :examples:portability:verify_ios_host --max-workers=2 --stacktrace
+      - name: Run examples on the iOS Simulator
+        if: runner.os == 'macOS'
+        run: |
+          SIMULATOR_UDID=$(xcrun simctl list devices available --json | jq -er 'first(.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone")) | .udid)')
+          export SIMULATOR_UDID
+          xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+          trap 'xcrun simctl shutdown "$SIMULATOR_UDID"' EXIT
+          bash ./gradlew verify_ios_simulator --max-workers=2 --stacktrace
+
+      - name: Enable Android emulator acceleration and select the NDK
+        if: runner.os == 'Linux'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Run examples on Android and build for ARM64
+        if: runner.os == 'Linux'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          ndk: 29.0.14206865
+          script: bash ./gradlew verify_android build_android --max-workers=2 --stacktrace
+      - name: Install Emscripten
+        if: runner.os == 'Linux'
+        uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+        with:
+          version: '7.0.3'
+      - name: Run WebAssembly examples in Chrome
+        if: runner.os == 'Linux'
+        run: bash ./gradlew :examples:diagnostics:verify_web -PwebTestBrowser=google-chrome --max-workers=2 --stacktrace
+
+      - name: Run library, native runtime and platform tests
+        run: ${{ matrix.gradle }} checkLibrary :jNative:core:platformTest -PnativeTestForks=2 --max-workers=2 --continue --stacktrace
+      - name: Release Gradle cache locks on Windows
+        if: runner.os == 'Windows' && !cancelled()
+        run: .\gradlew.bat --stop

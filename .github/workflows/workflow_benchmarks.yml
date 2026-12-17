@@ -1,0 +1,117 @@
+name: Benchmarks
+run-name: Benchmarks on ${{ inputs.platform }} • ${{ inputs.suite }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Target platform
+        type: choice
+        required: true
+        options:
+          - linux
+          - windows
+          - macos
+          - web
+          - android
+          - ios-simulator
+      suite:
+        description: Comparison suite or all
+        type: string
+        required: true
+        default: algorithms
+      cases:
+        description: Operation and size filter (regular expression)
+        type: string
+        required: true
+        default: '.*'
+      processes:
+        description: Processes per implementation (1 to 32)
+        type: number
+        required: true
+        default: 3
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Compare on ${{ inputs.platform }}
+    runs-on: ${{ inputs.platform == 'windows' && 'windows-2025' || (inputs.platform == 'macos' || inputs.platform == 'ios-simulator') && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 360
+    env:
+      ORG_GRADLE_PROJECT_mavenCentralMirror: https://maven-central.storage-download.googleapis.com/maven2/
+      ORG_GRADLE_PROJECT_comparisonPlatform: ${{ (inputs.platform == 'linux' || inputs.platform == 'windows') && 'host' || inputs.platform }}
+      ORG_GRADLE_PROJECT_comparisonSuite: ${{ inputs.suite }}
+      ORG_GRADLE_PROJECT_comparisonCases: ${{ inputs.cases }}
+      ORG_GRADLE_PROJECT_comparisonProcesses: ${{ inputs.processes }}
+      ORG_GRADLE_PROJECT_comparisonRun: ci
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up desktop Native Image
+        if: env.ORG_GRADLE_PROJECT_comparisonPlatform == 'host' || inputs.platform == 'macos'
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1
+        with:
+          version: '25.0'
+          distribution: graalvm
+          cache: gradle
+      - name: Configure Linux or macOS tools
+        if: inputs.platform == 'linux' || inputs.platform == 'macos'
+        run: |
+          printf 'nativeImage=%s\n' "$(command -v native-image)" > "$RUNNER_TEMP/comparison.properties"
+          echo "ORG_GRADLE_PROJECT_comparisonTools=$RUNNER_TEMP/comparison.properties" >> "$GITHUB_ENV"
+      - name: Configure Windows tools
+        if: inputs.platform == 'windows'
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json | ConvertFrom-Json
+          $major = ([version]$vs.installationVersion).Major
+          $vcvars = Join-Path $vs.installationPath 'VC\Auxiliary\Build\vcvars64.bat'
+          $nativeImage = (Get-Command native-image -ErrorAction Stop).Source
+          $tools = Join-Path $env:RUNNER_TEMP 'comparison.properties'
+          "generator=Visual Studio $major $($vs.catalog.productLineVersion)" | Set-Content $tools
+          "vcvars=$($vcvars.Replace('\', '/'))" | Add-Content $tools
+          "nativeImage=$($nativeImage.Replace('\', '/'))" | Add-Content $tools
+          "ORG_GRADLE_PROJECT_comparisonTools=$tools" >> $env:GITHUB_ENV
+
+      - name: Set up Java for web and mobile
+        if: inputs.platform == 'web' || inputs.platform == 'android' || inputs.platform == 'ios-simulator'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+      - name: Install Emscripten
+        if: inputs.platform == 'web'
+        uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+        with:
+          version: '7.0.3'
+      - name: Boot an iPhone simulator
+        if: inputs.platform == 'ios-simulator'
+        run: |
+          udid=$(xcrun simctl list devices available --json | jq -er 'first(.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone")) | .udid)')
+          xcrun simctl bootstatus "$udid" -b
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+      - name: Enable emulator acceleration and select the NDK
+        if: inputs.platform == 'android'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Compare on the Android emulator
+        if: inputs.platform == 'android'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          ndk: 29.0.14206865
+          script: bash ./gradlew :benchmarks:compareImplementations --max-workers=2 --console=plain --stacktrace
+      - name: Compare on the selected target
+        if: inputs.platform != 'android'
+        shell: bash
+        run: bash ./gradlew :benchmarks:compareImplementations --max-workers=2 --console=plain --stacktrace --no-daemon
