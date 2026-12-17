@@ -3,6 +3,7 @@ package com.github.xpenatan.jnative.benchmarks;
 import com.github.xpenatan.jnative.BuildType;
 import com.github.xpenatan.jnative.CrashReportMode;
 import com.github.xpenatan.jnative.NativeBuilder;
+import com.github.xpenatan.jnative.NativePlatform;
 import com.github.xpenatan.jnative.NativeSymbols;
 import com.github.xpenatan.jnative.StackTraceMode;
 import java.io.IOException;
@@ -22,19 +23,8 @@ import javax.tools.ToolProvider;
 public final class BuildLookupComparisons {
     private static int sequence;
 
-    public static void main(String[] args) throws Exception {
-        if ((args.length != 3 && args.length != 4) || args[0].isBlank() || !args[2].matches("[a-zA-Z0-9_-]+"))
-            throw new IllegalArgumentException("Use -PlookupTools=<properties> and a new -PlookupRun=<name>");
-        String suite = args.length == 4 ? args[3] : "lookup";
-        ComparisonSuite definition = ComparisonSuite.named(suite);
-        String main = definition.mainClass();
-        var tools = new Properties();
-        try (var reader = Files.newBufferedReader(Path.of(args[0]))) { tools.load(reader); }
-        Path root = Path.of(args[1]);
-        Files.createDirectories(root);
-        Path output = Files.createDirectory(root.resolve(args[2]));
-        Files.copy(Path.of(args[0]), output.resolve("tools.properties"));
-        Path source = Files.copy(definition.javaFile(), output.resolve(main + ".java"));
+    static Path compileFixture(ComparisonSuite definition, Path output) throws Exception {
+        Path source = Files.copy(definition.javaFile(), output.resolve(definition.mainClass() + ".java"));
         Path classes = Files.createDirectory(output.resolve("classes"));
         if (ToolProvider.getSystemJavaCompiler().run(null, null, null,
                 "--release", "17", "-g", "-encoding", "UTF-8", "-d", classes.toString(), source.toString()) != 0)
@@ -45,22 +35,42 @@ public final class BuildLookupComparisons {
                     .append(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)))).append('\n');
         }
         Files.writeString(output.resolve("inputs.csv"), hashes);
+        return classes;
+    }
+
+    static NativeBuilder builder(Path classes, String main, Path root) {
+        return NativeBuilder.create().classpath(classes).mainClass(main)
+                .buildRoot(root).buildType(BuildType.RELEASE).nativeSymbols(NativeSymbols.NONE)
+                .stackTraces(StackTraceMode.NONE).crashReports(CrashReportMode.OFF)
+                .cmakeBuildArgs("--parallel", "2").timeout(Duration.ofMinutes(10));
+    }
+
+    public static void main(String[] args) throws Exception {
+        if ((args.length != 3 && args.length != 4) || args[0].isBlank() || !args[2].matches("[a-zA-Z0-9_-]+"))
+            throw new IllegalArgumentException("Use -PlookupTools=<properties> and a new -PlookupRun=<name>");
+        String suite = args.length == 4 ? args[3] : "lookup";
+        build(Path.of(args[0]), Path.of(args[1]).resolve(args[2]), ComparisonSuite.named(suite), NativePlatform.HOST);
+    }
+
+    static void build(Path toolsFile, Path output, ComparisonSuite definition, NativePlatform platform) throws Exception {
+        String suite = definition.id();
+        String main = definition.mainClass();
+        var tools = new Properties();
+        try (var reader = Files.newBufferedReader(toolsFile)) { tools.load(reader); }
+        Files.createDirectories(output.getParent());
+        Files.createDirectory(output);
+        Files.copy(toolsFile, output.resolve("tools.properties"));
+        Path classes = compileFixture(definition, output);
         boolean windows = System.getProperty("os.name").startsWith("Windows");
         String generator = tools.getProperty("generator", windows ? "Visual Studio 18 2026" : "Unix Makefiles");
-        var nativeResult = NativeBuilder.create().classpath(classes).mainClass(main)
-                .buildRoot(output.resolve("jnative")).buildType(BuildType.RELEASE).generator(generator)
-                .cmakeDefine("JNATIVE_IPO", "ON").nativeSymbols(NativeSymbols.NONE)
-                .stackTraces(StackTraceMode.NONE).crashReports(CrashReportMode.OFF)
-                .cmakeBuildArgs("--parallel", "2").timeout(Duration.ofMinutes(10)).build();
+        var nativeResult = builder(classes, main, output.resolve("jnative")).platform(platform)
+                .generator(generator).cmakeDefine("JNATIVE_IPO", "ON").build();
         System.out.println("Built current jNative " + suite + " probe.");
         Path priorExecutable = null;
         String priorRuntime = tools.getProperty("priorRuntime");
         if (priorRuntime != null) {
-            var priorBuilder = NativeBuilder.create().classpath(classes).mainClass(main)
-                    .buildRoot(output.resolve("prior")).buildType(BuildType.RELEASE).generator(generator)
-                    .cmakeDefine("JNATIVE_IPO", "ON").nativeSymbols(NativeSymbols.NONE)
-                    .stackTraces(StackTraceMode.NONE).crashReports(CrashReportMode.OFF)
-                    .cmakeBuildArgs("--parallel", "2").timeout(Duration.ofMinutes(10));
+            var priorBuilder = builder(classes, main, output.resolve("prior")).platform(platform)
+                    .generator(generator).cmakeDefine("JNATIVE_IPO", "ON");
             var generation = priorBuilder.generate();
             Path runtime = generation.request().buildRoot().resolve("native/runtime");
             StringBuilder priorHashes = new StringBuilder("File,SHA256\n");
@@ -92,7 +102,7 @@ public final class BuildLookupComparisons {
         }
         System.out.println("Built GraalVM " + suite + " comparator.");
         var config = new Properties();
-        config.setProperty("runName", suite + "-" + args[2]);
+        config.setProperty("runName", suite + "-" + output.getFileName());
         config.setProperty("generator", generator);
         config.setProperty(definition.referenceKey(), classes.toString());
         config.setProperty(suite + ".jNative", nativeResult.executable().toString());

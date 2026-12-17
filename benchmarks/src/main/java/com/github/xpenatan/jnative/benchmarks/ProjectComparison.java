@@ -1,5 +1,6 @@
 package com.github.xpenatan.jnative.benchmarks;
 
+import com.github.xpenatan.jnative.NativePlatform;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -24,16 +25,18 @@ public final class ProjectComparison {
             listCases();
             return;
         }
-        if(args.length != 8 || args[0].isBlank() || !args[2].matches("[a-zA-Z0-9_-]+"))
-            throw new IllegalArgumentException(
-                    "Use compareImplementations -PcomparisonTools=<properties> -PcomparisonRun=<new-name>");
+        if(args.length != 8 || !args[2].matches("[a-zA-Z0-9_-]+"))
+            throw new IllegalArgumentException("Use compareImplementations -PcomparisonRun=<new-name>");
         String suite = args[3];
         selectedSuites(suite);
-        boolean windows = System.getProperty("os.name").startsWith("Windows");
-        if(!windows && !System.getProperty("os.name").equals("Linux"))
-            throw new IllegalArgumentException("The comparison runner requires Windows or Linux with taskset");
+        var platform = NativePlatform.parse(System.getProperty("jnative.comparison.platform", "host"));
+        boolean desktop = PlatformComparison.desktop(platform);
+        if(desktop && args[0].isBlank())
+            throw new IllegalArgumentException("Desktop comparisons require -PcomparisonTools=<properties>");
+        if(!desktop && !args[7].isBlank())
+            throw new IllegalArgumentException("comparisonBaseline is only supported for desktop comparisons");
         if(suite.equals("all")) {
-            runAll(args);
+            runAll(args, platform);
             return;
         }
         ComparisonSuite definition = ComparisonSuite.named(suite);
@@ -54,7 +57,40 @@ public final class ProjectComparison {
         Path baseline = args[7].isBlank() ? null : Path.of(args[7]).toAbsolutePath().normalize();
         if(baseline != null && !Files.isRegularFile(baseline) && !Files.isDirectory(baseline))
             throw new IllegalArgumentException("Missing prior jNative executable: " + baseline);
-        Path toolsFile = Path.of(args[0]).toAbsolutePath().normalize();
+        Path toolsFile = desktop ? Path.of(args[0]).toAbsolutePath().normalize() : null;
+        Properties tools = desktop ? desktopTools(toolsFile) : new Properties();
+        Instant started = Instant.now();
+        Path root = Path.of(args[1]).toAbsolutePath().normalize();
+        Files.createDirectories(root);
+        Path output = Files.createDirectory(root.resolve(args[2]));
+        System.out.println("Building " + suite + " comparison for " + platform + ": " + output);
+        var config = desktop ? buildDesktop(definition, platform, output, cppSource, toolsFile)
+                : PlatformComparison.build(definition, platform, output, cppSource);
+        config.setProperty("platform", platform.name());
+        config.setProperty("general.cppCases", ".*");
+        config.setProperty("cases", suite + ":(?:" + args[5] + ")");
+        config.setProperty("pairs", Integer.toString(processes));
+        if(desktop && !System.getProperty("os.name").startsWith("Mac")) {
+            config.setProperty("affinity", BenchmarkScores.affinity(tools, false));
+            config.setProperty("workerAffinity", BenchmarkScores.affinity(tools, true));
+        }
+        config.setProperty("profileGc", "false");
+        config.setProperty("runName", "measurements");
+        config.putAll(calibrationOptions);
+        if(baseline != null) config.setProperty(suite + ".Baseline",
+                verifiedBaseline(baseline, suite, output.resolve("j/b")).toString());
+        Path combined = output.resolve("benchmark.properties");
+        try(var writer = Files.newBufferedWriter(combined)) {
+            config.store(writer, "Project-owned comparison for " + platform);
+        }
+        System.out.println("All builds finished. Verifying JVM checksums before timing.");
+        BenchmarkScores.main(new String[]{combined.toString(), output.toString()});
+        System.out.println("Total build, verification and measurement time: "
+                + Duration.between(started, Instant.now()).toMillis() + " ms");
+    }
+
+    private static Properties desktopTools(Path toolsFile) throws IOException {
+        boolean windows = System.getProperty("os.name").startsWith("Windows");
         var tools = new Properties();
         try(var reader = Files.newBufferedReader(toolsFile)) {
             tools.load(reader);
@@ -66,12 +102,13 @@ public final class ProjectComparison {
             if(value.isBlank() || !Files.isRegularFile(Path.of(value)))
                 throw new IllegalArgumentException("Missing installed tool: " + key);
         }
-        Instant started = Instant.now();
-        Path root = Path.of(args[1]).toAbsolutePath().normalize();
-        Files.createDirectories(root);
-        Path output = Files.createDirectory(root.resolve(args[2]));
-        System.out.println("Building project-owned " + suite + " comparison: " + output);
-        BuildLookupComparisons.main(new String[]{toolsFile.toString(), output.resolve("j").toString(), "b", suite});
+        return tools;
+    }
+
+    private static Properties buildDesktop(ComparisonSuite definition, NativePlatform platform, Path output,
+            Path cppSource, Path toolsFile) throws Exception {
+        String suite = definition.id();
+        BuildLookupComparisons.build(toolsFile, output.resolve("j/b"), definition, platform);
         Path configuration = output.resolve("j/b/benchmark.properties");
         var config = new Properties();
         try(var reader = Files.newBufferedReader(configuration)) {
@@ -90,24 +127,7 @@ public final class ProjectComparison {
             config.setProperty("general.CppSmall", BuildMapCppComparison.executable(build, "general_small_cpp").toString());
             config.setProperty("general.CppSmall32", BuildMapCppComparison.executable(build, "general_small32_cpp").toString());
         }
-        config.setProperty("general.cppCases", ".*");
-        config.setProperty("cases", suite + ":(?:" + args[5] + ")");
-        config.setProperty("pairs", Integer.toString(processes));
-        config.setProperty("affinity", BenchmarkScores.affinity(tools, false));
-        config.setProperty("workerAffinity", BenchmarkScores.affinity(tools, true));
-        config.setProperty("profileGc", "false");
-        config.setProperty("runName", "measurements");
-        config.putAll(calibrationOptions);
-        if(baseline != null) config.setProperty(suite + ".Baseline",
-                verifiedBaseline(baseline, suite, configuration.getParent()).toString());
-        Path combined = output.resolve("benchmark.properties");
-        try(var writer = Files.newBufferedWriter(combined)) {
-            config.store(writer, "Project-owned jNative / GraalVM Native Image / C++ comparison");
-        }
-        System.out.println("All builds finished. Verifying JVM checksums before timing.");
-        BenchmarkScores.main(new String[]{combined.toString(), output.toString()});
-        System.out.println("Total build, verification and measurement time: "
-                + Duration.between(started, Instant.now()).toMillis() + " ms");
+        return config;
     }
 
     // A prior build directory contains the hashes of the exact class files
@@ -153,7 +173,7 @@ public final class ProjectComparison {
         System.out.println("Total: " + ALL_SUITES.size() + " suites, " + count + " cases; calibrated rounds may differ.");
     }
 
-    private static void runAll(String[] args) throws Exception {
+    private static void runAll(String[] args, NativePlatform platform) throws Exception {
         Pattern.compile(args[5]);
         var selected = ALL_SUITES.stream().filter(suite -> !cases(suite, args[5]).isEmpty()).toList();
         if(selected.isEmpty()) throw new IllegalArgumentException("The case filter selected no workloads");
@@ -202,6 +222,7 @@ public final class ProjectComparison {
         }
         long elapsed = Duration.between(started, Instant.now()).toMillis();
         var metadata = new Properties();
+        metadata.setProperty("Platform", platform.name());
         metadata.setProperty("Suites", Integer.toString(selected.size()));
         metadata.setProperty("Cases", Integer.toString(totalCases));
         metadata.setProperty("CasesInCompletedSuites", Integer.toString(completedCases));

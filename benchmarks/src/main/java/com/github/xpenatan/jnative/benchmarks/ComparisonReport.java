@@ -1,5 +1,6 @@
 package com.github.xpenatan.jnative.benchmarks;
 
+import com.github.xpenatan.jnative.NativePlatform;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,6 +19,8 @@ public final class ComparisonReport {
             "jNativeMs", "GraalVMMs", "CppMs", "CppStackMs", "CppSmallMs", "CppSmall32Ms",
             "TargetSampleMs", "DurationStatus", "SuiteStatus", "CaseId", "LookupCount",
             "jNativeNsPerLookup", "GraalVMNsPerLookup", "CppNsPerLookup", "SamplesPerMeasurement", "CppValueMs");
+    private static final List<String> DESKTOP_ONLY = List.of("GraalVMMs", "GraalVMNsPerLookup",
+            "CppStackMs", "CppSmallMs", "CppSmall32Ms", "CppValueMs");
 
     private ComparisonReport() {
     }
@@ -35,6 +38,9 @@ public final class ComparisonReport {
         try(var input = Files.newBufferedReader(root.resolve("metadata.txt"))) {
             metadata.load(input);
         }
+        var platform = NativePlatform.parse(metadata.getProperty("Platform", "host"));
+        boolean desktop = PlatformComparison.desktop(platform);
+        var columns = COLUMNS.stream().filter(key -> desktop || !DESKTOP_ONLY.contains(key)).toList();
         var rows = new ArrayList<Map<String, String>>();
         var statuses = readCsv(Files.readString(root.resolve("suite-status.csv")));
         var seenSuites = new HashSet<String>();
@@ -78,6 +84,10 @@ public final class ComparisonReport {
                 if(!source.startsWith(root)) throw new IOException("Timing path leaves run directory");
                 for(var row : readCsv(Files.readString(source))) {
                     validateTiming(row);
+                    if(!desktop) {
+                        required(row, "jNativeMs");
+                        required(row, "CppMs");
+                    }
                     String key = key(row);
                     if(timings.putIfAbsent(key, row) != null) throw new IOException("Duplicate timing case: " + key);
                 }
@@ -87,7 +97,7 @@ public final class ComparisonReport {
                 Map<String, String> timing = timings.remove(work.key());
                 if(result.equals("PASS") && timing == null) throw new IOException("Missing timing: " + work.key());
                 var row = new LinkedHashMap<String, String>();
-                for(String column : COLUMNS) row.put(column, timing == null ? "" : timing.getOrDefault(column, ""));
+                for(String column : columns) row.put(column, timing == null ? "" : timing.getOrDefault(column, ""));
                 row.put("Suite", suite);
                 row.put("Operation", work.operation());
                 row.put("Size", Integer.toString(work.size()));
@@ -106,16 +116,16 @@ public final class ComparisonReport {
                 || !Integer.toString(statuses.size()).equals(metadata.getProperty("Suites"))
                 || !Long.toString(passed).equals(metadata.getProperty("CasesInCompletedSuites")))
             throw new IOException("Selected-case totals differ from completed run metadata");
-        StringBuilder csv = new StringBuilder(String.join(",", COLUMNS)).append('\n');
+        StringBuilder csv = new StringBuilder(String.join(",", columns)).append('\n');
         for(var row : rows) {
-            for(int i = 0; i < COLUMNS.size(); i++) {
+            for(int i = 0; i < columns.size(); i++) {
                 if(i != 0) csv.append(',');
-                csv.append('"').append(row.get(COLUMNS.get(i)).replace("\"", "\"\"")).append('"');
+                csv.append('"').append(row.get(columns.get(i)).replace("\"", "\"\"")).append('"');
             }
             csv.append('\n');
         }
         Files.writeString(root.resolve("all-cases.csv"), csv);
-        Files.writeString(root.resolve("all-cases.html"), html(root.getFileName().toString(), rows, statuses));
+        Files.writeString(root.resolve("all-cases.html"), html(root.getFileName().toString(), platform, rows, statuses));
         System.out.println("All " + rows.size() + " cases: " + root.resolve("all-cases.html"));
         System.out.println("Combined raw timings: " + root.resolve("all-cases.csv"));
     }
@@ -153,7 +163,7 @@ public final class ComparisonReport {
         long lookups = (long) work.size() * Integer.parseInt(rounds) * Integer.parseInt(row.get("SamplesPerMeasurement"));
         row.put("LookupCount", Long.toString(lookups));
         for(String variant : List.of("jNative", "GraalVM", "Cpp")) {
-            String elapsed = row.get(variant + "Ms");
+            String elapsed = row.getOrDefault(variant + "Ms", "");
             if(!elapsed.isBlank()) {
                 double nanosPerLookup = Double.parseDouble(elapsed) * 1_000_000 / lookups;
                 row.put(variant + "NsPerLookup", String.format(Locale.ROOT, "%.4f", nanosPerLookup));
@@ -213,7 +223,8 @@ public final class ComparisonReport {
         return result;
     }
 
-    private static String html(String name, List<Map<String, String>> rows, List<Map<String, String>> statuses) {
+    private static String html(String name, NativePlatform platform, List<Map<String, String>> rows,
+            List<Map<String, String>> statuses) {
         long passed = rows.stream().filter(row -> row.get("SuiteStatus").equals("PASS")).count();
         long qualified = rows.stream().filter(row -> row.get("SuiteStatus").equals("PASS")
                 && row.get("DurationStatus").startsWith("target-met") && completeTimings(row)).count();
@@ -234,24 +245,36 @@ public final class ComparisonReport {
                 [hidden]{display:none!important}.muted{color:#53627a}label{display:flex;align-items:center;gap:8px}
                 </style><h1>jNative full benchmark:
                 """);
-        html.append(escape(name)).append("</h1><p class=summary>").append(statuses.size()).append(" suites · ")
+        html.append(escape(name)).append(" · ").append(platform).append("</h1><p class=summary>")
+                .append(statuses.size()).append(" suites · ")
                 .append(rows.size()).append(" selected cases · ").append(passed).append(" verified · ")
                 .append(qualified).append(" duration-qualified · ").append(warnings).append(" warnings</p>");
         html.append("""
                 <p>Elapsed milliseconds are the median of process medians. Implementations in the same row share the round count.
                 Batch rows sum independently timed samples and are reported separately from duration-qualified samples.
                 For map-probe lookups, the lookup count is size × rounds × samples per measurement.</p>
+                """);
+        if(PlatformComparison.desktop(platform)) html.append("""
                 <p class="muted">C++ reference uses the existing native containers. Stack, Small8 and Small32 are additional
                 list-growth candidates. Small8 and Small32 trade inline storage for heap allocation.
                 For map growth, the reference stores pointers to boxes. C++ Value stores integers directly in an unordered_map.
                 Container growth, ownership and GC contracts differ. Blank primary timings indicate unavailable measurements.</p>
+                """);
+        html.append("""
                 <p><a href="all-cases.csv" download>Download all cases as CSV</a> · <a href="suite-status.csv">Suite status and elapsed times</a></p>
                 <div class="controls"><label>Find <input id="search" type="search" placeholder="Suite, operation, size or status"></label>
                 <label>Show <select id="status"><option value="all">All cases</option><option value="warning">Warnings</option>
                 <option value="failed">Failed suites</option></select></label><span id="count" aria-live="polite"></span></div>
                 <div class="table"><table><thead><tr><th>Case</th><th>Rounds per sample</th><th>Samples per measurement</th><th>Lookups</th>
+                """);
+        if(PlatformComparison.desktop(platform)) html.append("""
                 <th>jNative ms</th><th>GraalVM ms</th><th>C++ reference ms</th><th>C++ Stack ms</th><th>C++ Small8 ms</th><th>C++ Small32 ms</th>
                 <th>C++ Value ms</th><th>jNative ns/lookup</th><th>GraalVM ns/lookup</th><th>C++ ns/lookup</th>
+                """);
+        else html.append("""
+                <th>jNative ms</th><th>C++ reference ms</th><th>jNative ns/lookup</th><th>C++ ns/lookup</th>
+                """);
+        html.append("""
                 <th>Duration status</th><th>Suite verification</th></tr></thead><tbody>
                 """);
         for(var row : rows) {
@@ -260,6 +283,7 @@ public final class ComparisonReport {
             for(String column : List.of("CaseId", "Rounds", "SamplesPerMeasurement", "LookupCount", "jNativeMs", "GraalVMMs",
                     "CppMs", "CppStackMs", "CppSmallMs", "CppSmall32Ms", "CppValueMs",
                     "jNativeNsPerLookup", "GraalVMNsPerLookup", "CppNsPerLookup", "DurationStatus", "SuiteStatus")) {
+                if(!row.containsKey(column)) continue;
                 String value = row.get(column);
                 boolean numeric = column.endsWith("Ms") || column.endsWith("NsPerLookup")
                         || column.equals("LookupCount") || column.equals("Rounds") || column.equals("SamplesPerMeasurement");
@@ -288,7 +312,8 @@ public final class ComparisonReport {
     }
 
     private static boolean completeTimings(Map<String, String> row) {
-        return List.of("jNativeMs", "GraalVMMs", "CppMs").stream().noneMatch(column -> row.get(column).isBlank());
+        return !row.get("jNativeMs").isBlank() && !row.get("CppMs").isBlank()
+                && (!row.containsKey("GraalVMMs") || !row.get("GraalVMMs").isBlank());
     }
 
     private static String escape(String value) {

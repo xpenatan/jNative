@@ -48,6 +48,9 @@ tasks.withType<JavaExec>().configureEach {
 
 fun JavaExec.configureComparison(suite: String, defaultCases: String, cppTuning: String) {
     mainClass.set("com.github.xpenatan.jnative.benchmarks.ProjectComparison")
+    systemProperty("jnative.comparison.platform", providers.gradleProperty("comparisonPlatform").orElse("host").get())
+    systemProperty("jnative.androidAbi", providers.gradleProperty("androidAbi").orElse("").get())
+    systemProperty("jnative.webBrowser", providers.gradleProperty("webBrowser").orElse("").get())
     systemProperty("jnative.comparison.calibrate", providers.gradleProperty("comparisonCalibrate").orElse("true").get())
     systemProperty("jnative.comparison.targetMillis", providers.gradleProperty("comparisonMinSampleMillis").orElse("100").get())
     systemProperty("jnative.comparison.maxSampleMillis", providers.gradleProperty("comparisonMaxSampleMillis").orElse("2000").get())
@@ -67,7 +70,7 @@ fun JavaExec.configureComparison(suite: String, defaultCases: String, cppTuning:
 }
 
 tasks.register<JavaExec>("compareImplementations") {
-    description = "Build, verify and compare project-owned Java and C++ workloads with jNative and GraalVM Native Image."
+    description = "Compare jNative and standalone C++ on the selected platform, including GraalVM on desktop."
     configureComparison(
         providers.gradleProperty("comparisonSuite").orElse("all").get(),
         ".*",
@@ -76,7 +79,7 @@ tasks.register<JavaExec>("compareImplementations") {
 }
 
 tasks.register<JavaExec>("compareListGrowth") {
-    description = "Verify and compare original and tuned C++ list growth with jNative and GraalVM Native Image."
+    description = "Compare list growth on the selected platform, including tuned C++ and GraalVM on desktop."
     configureComparison("general", "list-grow:.*", "true")
 }
 
@@ -96,8 +99,10 @@ tasks.register<JavaExec>("reportComparison") {
 }
 
 tasks.register<JavaExec>("benchmarkScores") {
-    description = "Build current jNative and measure matching native benchmark executables."
+    description = "Replay a saved benchmark configuration on its original platform."
     mainClass.set("com.github.xpenatan.jnative.benchmarks.BenchmarkScores")
+    systemProperty("jnative.webBrowser", providers.gradleProperty("webBrowser").orElse("").get())
+    systemProperty("jnative.benchmark.run", providers.gradleProperty("benchmarkRun").orElse("").get())
     args(
         providers.gradleProperty("benchmarkConfig").orElse("").get(),
         layout.buildDirectory.dir("benchmark-scores").get().asFile.absolutePath

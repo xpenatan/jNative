@@ -20,6 +20,37 @@ class ComparisonReportTest {
     @TempDir
     Path temporary;
 
+    @ParameterizedTest
+    @ValueSource(strings = {"web", "android", "ios-simulator", "ios"})
+    void twoProgramReportsRequireBothTimingsAndOmitDesktopColumns(String platform) throws Exception {
+        Path root = Files.createDirectory(temporary.resolve(platform));
+        Files.writeString(root.resolve("metadata.txt"), "Platform=" + platform
+                + "\nSuites=1\nCases=1\nCasesInCompletedSuites=1\nCaseFilter=get-string:256\n");
+        Files.writeString(root.resolve("suite-status.csv"), """
+                Suite,Cases,Status,ElapsedMillis,TimingsFile,ErrorFile
+                map-probe,1,PASS,1000,00/timings.csv,
+                """);
+        Path timings = Files.createDirectory(root.resolve("00")).resolve("timings.csv");
+        String samples = """
+                Suite,Operation,Size,Rounds,jNativeMs,CppMs,DurationStatus
+                map-probe,get-string,256,1000,128,256,target-met
+                """;
+        Files.writeString(timings, samples);
+        ComparisonReport.write(root);
+        var row = ComparisonReport.readCsv(Files.readString(root.resolve("all-cases.csv"))).getFirst();
+        assertEquals("500.0000", row.get("jNativeNsPerLookup"));
+        assertEquals("1000.0000", row.get("CppNsPerLookup"));
+        assertFalse(row.containsKey("GraalVMMs"));
+        assertFalse(row.containsKey("CppStackMs"));
+        String html = Files.readString(root.resolve("all-cases.html"));
+        assertTrue(html.contains("1 duration-qualified · 0 warnings"));
+        assertFalse(html.contains("GraalVM"));
+        Files.writeString(timings, samples.replace("128,256", "128,"));
+        assertThrows(IOException.class, () -> ComparisonReport.write(root));
+        Files.writeString(timings, samples.replace("128,256", ",256"));
+        assertThrows(IOException.class, () -> ComparisonReport.write(root));
+    }
+
     @Test
     void everySelectedCaseIsVisibleIncludingFailedSuitesAndWarnings() throws Exception {
         Path root = completedRun();

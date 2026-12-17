@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.xpenatan.jnative.BuildType;
+import com.github.xpenatan.jnative.NativePlatform;
 import com.github.xpenatan.jnative.tests.ProcessHarness;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -68,7 +69,48 @@ class BenchmarkComparisonTest {
         var windows = BenchmarkScores.launch("Windows 11", binary, args, "4");
         assertEquals("cmd.exe", windows.getFirst());
         assertTrue(windows.getLast().contains("/affinity 4 \"" + binary + "\" read-relative 64 100 5"));
+        assertEquals(List.of(binary.toString(), "read-relative", "64", "100", "5"),
+                BenchmarkScores.launch("Mac OS X", binary, args, "4"));
         assertThrows(IllegalArgumentException.class, () -> BenchmarkScores.launch("unsupported", binary, args, "4"));
+    }
+
+    @Test
+    void mobileLaunchersKeepTheSameArgumentsAndNeverRunHostBinaries() {
+        var arguments = List.of("prefix-sum", "4096", "488", "5");
+        var android = new PlatformComparison(NativePlatform.ANDROID, temporary);
+        var generated = android.command(temporary.resolve("generated"), arguments, new Properties());
+        var reference = android.command(temporary.resolve("reference"), arguments, new Properties());
+        assertEquals("shell", generated.get(1));
+        assertTrue(generated.get(2).startsWith("/data/local/tmp/jnative-benchmark-"));
+        assertEquals(generated.get(2).replace("/generated", "/reference"), reference.get(2));
+        assertEquals(arguments, generated.subList(3, generated.size()));
+        assertEquals(arguments, reference.subList(3, reference.size()));
+        assertThrows(IllegalArgumentException.class,
+                () -> android.command(temporary.resolve("other"), arguments, new Properties()));
+        var simulator = new PlatformComparison(NativePlatform.IOS_SIMULATOR, temporary);
+        var command = simulator.command(temporary.resolve("generated"), arguments, new Properties());
+        assertEquals(List.of("xcrun", "simctl", "spawn"), command.subList(0, 3));
+        assertEquals(temporary.resolve("generated").toString(), command.get(4));
+        assertEquals(arguments, command.subList(5, command.size()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"web", "android", "ios", "ios-simulator"})
+    void nonDesktopReplayRequiresDistinctGeneratedAndHandwrittenPrograms(String name) throws Exception {
+        Path configuration = configuration(compileReference(false));
+        var config = new Properties();
+        try(var reader = Files.newBufferedReader(configuration)) {
+            config.load(reader);
+        }
+        config.setProperty("platform", name);
+        config.setProperty("general.GraalVM", "missing-desktop-tool");
+        try(var writer = Files.newBufferedWriter(configuration)) {
+            config.store(writer, null);
+        }
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> BenchmarkScores.main(new String[]{configuration.toString(), temporary.resolve("results").toString()}));
+        assertTrue(error.getMessage().contains("distinct generated and reference programs"), error.getMessage());
+        assertFalse(Files.exists(temporary.resolve("results/validation/timings.csv")));
     }
 
     @Test

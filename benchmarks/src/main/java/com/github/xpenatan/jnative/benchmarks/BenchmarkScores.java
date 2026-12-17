@@ -1,16 +1,11 @@
 package com.github.xpenatan.jnative.benchmarks;
 
-import com.github.xpenatan.jnative.BuildType;
-import com.github.xpenatan.jnative.CrashReportMode;
-import com.github.xpenatan.jnative.NativeBuilder;
-import com.github.xpenatan.jnative.NativeSymbols;
-import com.github.xpenatan.jnative.StackTraceMode;
+import com.github.xpenatan.jnative.NativePlatform;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -60,6 +55,8 @@ public final class BenchmarkScores {
     private final BenchmarkCalibration calibration;
     private final Path output;
     private final Path classes;
+    private final NativePlatform platform;
+    private final PlatformComparison target;
     private final Map<String, Map<String, Path>> executables = new LinkedHashMap<>();
     private final List<Sample> samples = new ArrayList<>();
     private final List<Summary> summaries = new ArrayList<>();
@@ -85,14 +82,18 @@ public final class BenchmarkScores {
     private BenchmarkScores(Path configuration, Path buildDirectory) throws Exception {
         try (var input = Files.newBufferedReader(configuration, StandardCharsets.UTF_8)) { config.load(input); }
         calibration = BenchmarkCalibration.from(config);
+        platform = NativePlatform.parse(config.getProperty("platform", "host"));
         pairs = Integer.parseInt(config.getProperty("pairs", "4"));
         if (pairs < 1 || pairs > 32) throw new IllegalArgumentException("pairs must be between 1 and 32");
-        String name = required("runName");
+        String name = System.getProperty("jnative.benchmark.run", "");
+        if(name.isBlank()) name = required("runName");
+        config.setProperty("runName", name);
         if (!name.matches("[a-zA-Z0-9_-]+")) throw new IllegalArgumentException("Invalid run name");
         output = buildDirectory.toAbsolutePath().normalize().resolve(name);
         Files.createDirectories(output.getParent());
         Files.createDirectory(output); // Never overwrite a previous run.
         classes = Files.createDirectory(output.resolve("classes"));
+        target = new PlatformComparison(platform, output);
         Files.copy(configuration, output.resolve("configuration.properties"));
     }
 
@@ -103,10 +104,22 @@ public final class BenchmarkScores {
     }
 
     private void run() throws Exception {
+        try(target) {
+            runComparison();
+        }
+    }
+
+    private void runComparison() throws Exception {
         Instant started = Instant.now();
         List<Case> selected = selectedCases().stream().map(this::boundedInitialCase).toList();
         if (selected.isEmpty()) throw new IllegalArgumentException("The case filter selected no workloads");
         var suites = selected.stream().map(Case::suite).distinct().map(ComparisonSuite::forReplay).toList();
+        if(!PlatformComparison.desktop(platform)) {
+            if(suites.size() != 1 || suites.getFirst().cppSource() == null)
+                throw new IllegalArgumentException("Replay one generated and handwritten target pair per configuration");
+            if(Boolean.parseBoolean(config.getProperty("profileGc", "false")))
+                throw new IllegalArgumentException("GC profiling requires a desktop configuration");
+        }
         compileWorkloads(suites);
         for (var suite : suites) prepare(suite.id(), suite.mainClass());
         var binaries = new StringBuilder("Suite,Variant,Path,SHA256\n");
@@ -114,6 +127,7 @@ public final class BenchmarkScores {
             for (var entry : suite.getValue().entrySet())
                 binaries.append(csv(suite.getKey(), entry.getKey(), entry.getValue(), hash(entry.getValue())));
         Files.writeString(output.resolve("binaries.csv"), binaries);
+        target.stage(executables.values().stream().flatMap(variants -> variants.values().stream()).toList());
         verify(selected);
         if(calibration.enabled()) selected = calibrate(selected);
         for(Case work : selected)
@@ -125,8 +139,10 @@ public final class BenchmarkScores {
         writeComparisons();
         if (Boolean.parseBoolean(config.getProperty("profileGc", "false"))) profileGc();
         Files.writeString(output.resolve("metadata.txt"), "StartedUTC=" + started + "\nFinishedUTC=" + Instant.now()
-                + "\nOS=" + System.getProperty("os.name") + " " + System.getProperty("os.version")
-                + "\nArchitecture=" + System.getProperty("os.arch")
+                + "\nPlatform=" + platform
+                + "\nHostOS=" + System.getProperty("os.name") + " " + System.getProperty("os.version")
+                + "\nHostArchitecture=" + System.getProperty("os.arch")
+                + (platform == NativePlatform.ANDROID ? "\nAndroidABI=" + required("androidAbi") : "")
                 + "\nJava=" + System.getProperty("java.runtime.version")
                 + "\nProcessesPerVariant=" + pairs + "\nWarmups=3\nMeasurementsPerProcess=" + SAMPLES
                 + "\nMaximumBatchMillis=" + calibration.batchBudgetNanos() / 1_000_000
@@ -134,7 +150,9 @@ public final class BenchmarkScores {
                 + "\nMaximumPilotSampleMillis=" + calibration.maximumNanos() / 1_000_000
                 + "\nRoundScaledSetupBudgetMiB=" + calibration.setupBytes() / (1024 * 1024)
                 + "\nCaseFilter=" + config.getProperty("cases", "general:.*")
-                + "\nAffinity=" + affinity(config, false) + "\nWorkerAffinity=" + affinity(config, true)
+                + (PlatformComparison.desktop(platform) && !System.getProperty("os.name").startsWith("Mac")
+                        ? "\nAffinity=" + affinity(config, false) + "\nWorkerAffinity=" + affinity(config, true)
+                        : "\nAffinity=system")
                 + "\nGC=default\nOrder=forward/reverse alternating\n"
                 + "Timing=median of process medians, nanoseconds; lower is faster\n");
         System.out.println("Benchmark results: " + output);
@@ -255,15 +273,23 @@ public final class BenchmarkScores {
         System.out.println("Fresh fixtures match retained competitor bytecode exactly.");
     }
 
-    private void prepare(String suite, String main) {
+    private void prepare(String suite, String main) throws IOException {
         var variants = new LinkedHashMap<String, Path>();
+        if(!PlatformComparison.desktop(platform)) {
+            for(String variant : List.of("jNative", "Cpp")) {
+                Path program = Path.of(required(suite + "." + variant)).toAbsolutePath();
+                if(!Files.isRegularFile(program)) throw new IllegalArgumentException("Missing target program: " + program);
+                variants.put(variant, program);
+            }
+            if(Files.isSameFile(variants.get("jNative"), variants.get("Cpp")))
+                throw new IllegalArgumentException("Expected distinct generated and reference programs");
+            executables.put(suite, variants);
+            return;
+        }
         String existing = config.getProperty(suite + ".jNative");
         if (existing == null) {
-            var builder = NativeBuilder.create().classpath(classes).mainClass(main)
-                    .buildRoot(output.resolve("j").resolve(suite)).buildType(BuildType.RELEASE)
-                    .generator(required("generator")).cmakeDefine("JNATIVE_IPO", "ON")
-                    .nativeSymbols(NativeSymbols.NONE).stackTraces(StackTraceMode.NONE).crashReports(CrashReportMode.OFF)
-                    .cmakeBuildArgs("--parallel", "2").timeout(Duration.ofMinutes(10));
+            var builder = BuildLookupComparisons.builder(classes, main, output.resolve("j").resolve(suite))
+                    .platform(platform).generator(required("generator")).cmakeDefine("JNATIVE_IPO", "ON");
             if (Boolean.parseBoolean(config.getProperty("linkMap", "false"))) {
                 if (!required("generator").startsWith("Visual Studio"))
                     throw new IllegalArgumentException("linkMap currently requires MSVC");
@@ -291,104 +317,42 @@ public final class BenchmarkScores {
         executables.put(suite, variants);
     }
 
-    private void verifySmallInputs(List<Case> selected, String suite, List<String> operations) throws Exception {
-        String mainClass = ComparisonSuite.named(suite).mainClass();
-        for (String operation : operations) {
-            if (selected.stream().noneMatch(work -> work.suite().equals(suite) && work.operation().equals(operation))) continue;
-            for (int size : List.of(17, 257)) {
-                Case work = new Case(suite, operation, size, 10);
-                Result expected = jvm(mainClass, work.arguments(1));
-                requireSuccess(expected);
-                String checksum = expected.text().strip().split(",")[5];
-                for (var variant : executables.get(suite).entrySet()) {
-                    Result actual = execute(variant.getValue(), work.arguments(1), "verify-" + suite + "-" + variant.getKey());
-                    requireSuccess(actual);
-                    if (!actual.text().strip().split(",")[5].equals(checksum))
-                        throw new IOException("JVM checksum mismatch: " + suite + " " + operation + " " + variant.getKey());
-                }
-            }
+    private void verifySmallInput(Case work) throws Exception {
+        var arguments = work.arguments(1);
+        Result expected = jvm(ComparisonSuite.named(work.suite()).mainClass(), arguments);
+        requireSuccess(expected);
+        var checksums = parseChecksums(expected.text(), work.operation(), work.size(), work.rounds(), 1);
+        for(String variant : variants(work)) {
+            Path program = executables.get(work.suite()).get(variant);
+            Result actual = execute(program, arguments, "verify-" + work.suite() + "-" + variant);
+            requireSuccess(actual);
+            if(!parseChecksums(actual.text(), work.operation(), work.size(), work.rounds(), 1).equals(checksums))
+                throw new IOException("JVM checksum mismatch: " + work.key() + " " + variant);
         }
-        if (executables.containsKey(suite))
-            verification.add(suite + ": all implementations match JVM checksums on independent small sizes.");
     }
 
     private void verify(List<Case> selected) throws Exception {
-        for (Case work : selected)
-            for (String variant : List.of("GraalVM", "Cpp"))
-                if (unavailable(work, variant)) verification.add("Declared unavailable comparator: " + work.key() + " " + variant);
-        verifySmallInputs(selected, "map-growth", MAP_GROWTH);
-        verifySmallInputs(selected, "map-iteration", MAP_ITERATION);
-        verifySmallInputs(selected, "nested-array", NESTED_ARRAY);
-        verifySmallInputs(selected, "runtime-cost", RUNTIME_COST);
-        verifySmallInputs(selected, "numeric", NUMERIC);
-        verifySmallInputs(selected, "transfer", TRANSFER);
-        verifySmallInputs(selected, "algorithms", ALGORITHMS);
-        verifySmallInputs(selected, "access", ACCESS);
-        verifySmallInputs(selected, "lifecycle", LIFECYCLE);
-        verifySmallInputs(selected, "game", GAME);
-        verifySmallInputs(selected, "simulation", SIMULATION);
-        for (String operation : ALLOCATION) {
-            if (selected.stream().noneMatch(work -> work.suite().equals("allocation") && work.operation().equals(operation))) continue;
-            for (int rounds : List.of(10, 73)) {
-                Case work = new Case("allocation", operation, 17, rounds);
-                Result expected = jvm("AllocationIsolation", work.arguments(1));
-                requireSuccess(expected);
-                String checksum = expected.text().strip().split(",")[5];
-                for (var variant : executables.get("allocation").entrySet()) {
-                    Result actual = execute(variant.getValue(), work.arguments(1), "verify-allocation-" + variant.getKey());
-                    requireSuccess(actual);
-                    if (!actual.text().strip().split(",")[5].equals(checksum))
-                        throw new IOException("JVM checksum mismatch: allocation " + operation + " " + variant.getKey());
+        if(PlatformComparison.desktop(platform)) {
+            for(Case work : selected)
+                for(String variant : List.of("GraalVM", "Cpp"))
+                    if(unavailable(work, variant)) verification.add("Declared unavailable comparator: " + work.key() + " " + variant);
+        }
+        for(String suite : executables.keySet()) {
+            if(suite.equals("identity")) continue;
+            var operations = selected.stream().filter(work -> work.suite().equals(suite))
+                    .map(Case::operation).distinct().toList();
+            for(String operation : operations) {
+                // Odd turnover leaves alternate keys and reversed values in the lookup map.
+                int rounds = operation.equals("remove-insert") ? 9 : 10;
+                verifySmallInput(new Case(suite, operation, 17, rounds));
+                switch(suite) {
+                    case "allocation" -> verifySmallInput(new Case(suite, operation, 17, 73)); // Wrap the retention ring.
+                    case "general", "lookup", "map-probe" -> {}
+                    default -> verifySmallInput(new Case(suite, operation, 257, 10));
                 }
             }
+            verification.add(suite + ": selected implementations match JVM checksums on independent small inputs.");
         }
-        if (executables.containsKey("allocation"))
-            verification.add("Allocation probes: all implementations match JVM checksums, including partial/wrapped retention rings.");
-        for (String operation : MAP_PROBE) {
-            if (selected.stream().noneMatch(work -> work.suite().equals("map-probe") && work.operation().equals(operation))) continue;
-            Case work = new Case("map-probe", operation, 17, 10);
-            Result expected = jvm("MapProbeIsolation", work.arguments(1));
-            requireSuccess(expected);
-            String checksum = expected.text().strip().split(",")[5];
-            for (var variant : executables.get("map-probe").entrySet()) {
-                Result actual = execute(variant.getValue(), work.arguments(1), "verify-map-probe-" + variant.getKey());
-                requireSuccess(actual);
-                if (!actual.text().strip().split(",")[5].equals(checksum))
-                    throw new IOException("JVM checksum mismatch: map-probe " + operation + " " + variant.getKey());
-            }
-        }
-        if (executables.containsKey("map-probe"))
-            verification.add("Selected hashing/collision probes: every implementation's checksums match the JVM.");
-        for (String operation : LOOKUP) {
-            if (selected.stream().noneMatch(work -> work.suite().equals("lookup") && work.operation().equals(operation))) continue;
-            // An odd turnover count leaves the alternate keys and reversed values in the map.
-            Case work = new Case("lookup", operation, 17, operation.equals("remove-insert") ? 9 : 10);
-            Result expected = jvm("LookupIsolation", work.arguments(1));
-            requireSuccess(expected);
-            String checksum = expected.text().strip().split(",")[5];
-            for (var variant : executables.get("lookup").entrySet()) {
-                Result actual = execute(variant.getValue(), work.arguments(1), "verify-lookup-" + variant.getKey());
-                requireSuccess(actual);
-                if (!actual.text().strip().split(",")[5].equals(checksum))
-                    throw new IOException("JVM checksum mismatch: lookup " + operation + " " + variant.getKey());
-            }
-        }
-        if (executables.containsKey("lookup"))
-            verification.add("Selected isolated lookup operations: every implementation's checksums match the JVM.");
-        for (String operation : GENERAL) {
-            if (selected.stream().noneMatch(work -> work.suite().equals("general") && work.operation().equals(operation))) continue;
-            Case work = new Case("general", operation, 17, 10);
-            Result expected = jvm("GeneralPerformanceBenchmark", work.arguments(1));
-            requireSuccess(expected);
-            String checksum = expected.text().strip().split(",")[5];
-            for (String variant : variants(work)) {
-                Result actual = execute(executables.get("general").get(variant), work.arguments(1), "verify-" + variant);
-                requireSuccess(actual);
-                if (!actual.text().strip().split(",")[5].equals(checksum)) throw new IOException("JVM checksum mismatch: " + operation);
-            }
-        }
-        if (executables.containsKey("general"))
-            verification.add("Selected general operations: every implementation's small input checksums match the JVM.");
         for (String suite : List.of("identity")) {
             if (!executables.containsKey(suite)) continue;
             String main = "IdentityHashBenchmark";
@@ -470,6 +434,7 @@ public final class BenchmarkScores {
 
     private List<String> variants(Case work) {
         var variants = new ArrayList<>(executables.get(work.suite()).keySet());
+        if(!PlatformComparison.desktop(platform)) return variants;
         variants.removeIf(variant -> !supportsListCandidate(work, variant));
         if(work.suite().equals("general") && !generalCppSupports(work.operation())) variants.remove("Cpp");
         variants.removeIf(variant -> unavailable(work, variant));
@@ -534,16 +499,33 @@ public final class BenchmarkScores {
     }
 
     private Result execute(Path executable, List<String> arguments, String label, boolean profile) throws Exception {
+        if(!PlatformComparison.desktop(platform)) {
+            validateArguments(arguments);
+            if(platform == NativePlatform.WEB) {
+                String text = target.web(executable, arguments, calibration.processTimeoutSeconds(SAMPLES));
+                Files.writeString(output.resolve(String.format(Locale.ROOT, "%04d-%s.log", sequence++, label)), text);
+                return new Result(0, text, "");
+            }
+            Result result = process(target.command(executable, arguments, config), label);
+            if(platform != NativePlatform.IOS || result.exitCode() != 0) return result;
+            // devicectl prints launch and connection messages alongside application stdout.
+            var samples = result.text().lines().filter(line -> line.startsWith("BENCH,")).toList();
+            return new Result(0, String.join("\n", samples), result.error());
+        }
         String mask = affinity(config, arguments.getFirst().startsWith("worker-"));
         return process(launch(System.getProperty("os.name"), executable, arguments, mask), label, profile);
     }
 
-    static List<String> launch(String os, Path executable, List<String> arguments, String mask) {
-        String path = executable.toString();
+    private static void validateArguments(List<String> arguments) {
         for (String arg : arguments)
             if (!arg.matches("[a-zA-Z0-9_-]+")) throw new IllegalArgumentException("Invalid benchmark argument");
-        if (os.equals("Linux")) {
-            var command = new ArrayList<>(List.of("taskset", "0x" + mask, path));
+    }
+
+    static List<String> launch(String os, Path executable, List<String> arguments, String mask) {
+        String path = executable.toString();
+        validateArguments(arguments);
+        if (os.equals("Linux") || os.startsWith("Mac")) {
+            var command = new ArrayList<>(os.equals("Linux") ? List.of("taskset", "0x" + mask, path) : List.of(path));
             command.addAll(arguments);
             return command;
         }
@@ -670,19 +652,26 @@ public final class BenchmarkScores {
     }
 
     private void writeComparisons() throws IOException {
-        var timings = new StringBuilder("Suite,Operation,Size,Rounds,jNativeMs,PreviousJNativeMs,GraalVMMs,CppMs,CppStackMs,CppSmallMs,CppSmall32Ms,jNativeTimeChangePercent,TargetSampleMs,DurationStatus,SamplesPerMeasurement,CppValueMs\n");
+        boolean desktop = PlatformComparison.desktop(platform);
+        var timings = new StringBuilder(desktop
+                ? "Suite,Operation,Size,Rounds,jNativeMs,PreviousJNativeMs,GraalVMMs,CppMs,CppStackMs,CppSmallMs,CppSmall32Ms,jNativeTimeChangePercent,TargetSampleMs,DurationStatus,SamplesPerMeasurement,CppValueMs\n"
+                : "Suite,Operation,Size,Rounds,jNativeMs,CppMs,TargetSampleMs,DurationStatus,SamplesPerMeasurement\n");
         for (Summary current : summaries) {
             if (!current.variant().equals("jNative")) continue;
             Case work = current.work();
             var columns = new ArrayList<Object>(List.of(work.suite(), work.operation(), work.size(), work.rounds(), current.median() / 1e6));
-            for (String variant : List.of("Baseline", "GraalVM", "Cpp", "CppStack", "CppSmall", "CppSmall32"))
-                columns.add(optionalMillis(work, variant));
-            boolean hasBaseline = summaries.stream().anyMatch(s -> s.work().equals(work) && s.variant().equals("Baseline"));
-            columns.add(hasBaseline ? 100 * (current.median() / summary(work, "Baseline").median() - 1) : "");
+            if(desktop) {
+                for (String variant : List.of("Baseline", "GraalVM", "Cpp", "CppStack", "CppSmall", "CppSmall32"))
+                    columns.add(optionalMillis(work, variant));
+                boolean hasBaseline = summaries.stream().anyMatch(s -> s.work().equals(work) && s.variant().equals("Baseline"));
+                columns.add(hasBaseline ? 100 * (current.median() / summary(work, "Baseline").median() - 1) : "");
+            } else {
+                columns.add(summary(work, "Cpp").median() / 1e6);
+            }
             columns.add(calibration.targetNanos() / 1e6);
             columns.add(durationStatus(work));
             columns.add(batchSize(work));
-            columns.add(optionalMillis(work, "CppValue"));
+            if(desktop) columns.add(optionalMillis(work, "CppValue"));
             timings.append(csv(columns.toArray()));
         }
         Files.writeString(output.resolve("timings.csv"), timings);

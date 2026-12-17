@@ -5,10 +5,11 @@ without a JVM. It includes garbage collection, threading, basic reflection and
 C/C++ native interop.
 
 The [core JUnit tests](jNative/core/src/test/java) compare generated programs
-with JVM behavior. The [benchmarks](benchmarks/README.md) compare jNative
-with GraalVM Native Image and standalone C++ on 259 cases. Run
+with JVM behavior. The [benchmarks](benchmarks/README.md) compare jNative's
+generated code with handwritten C++ on desktop, web, Android and iOS.
+Desktop comparisons also run GraalVM Native Image. Run
 `./gradlew :benchmarks:listComparisonCases` to see each Java source,
-C++ counterpart, operation and input size.
+C++ counterpart, operation and input size across 259 cases.
 
 The [substitution API](docs/substitutions.md) lets providers replace complete
 classes or exact methods while application bytecode keeps its original imports.

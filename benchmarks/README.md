@@ -6,8 +6,8 @@ Each Java program has its own entry point. The simple class names let the
 comparison tools check bytecode against previously built baselines.
 
 The [comparison tools](src/main/java/com/github/xpenatan/jnative/benchmarks)
-compile each selected program separately and pass identical Java 17 bytecode
-to jNative and GraalVM. Run `./gradlew :benchmarks:compileWorkloads`
+compile each selected program separately. The JVM verifier, jNative and,
+on desktop, GraalVM use identical Java 17 bytecode. Run `./gradlew :benchmarks:compileWorkloads`
 to compile all Java 17 inputs. The `classes` task also builds the runners and
 the three optional kernels and diagnostics probe with the project's Java 25 toolchain.
 
@@ -33,23 +33,68 @@ saved replay configurations to match the new location.
 
 The workloads and runners belong to this repository. They require no game
 framework, renderer, graphics driver, sibling checkout, external application
-executable, or another project's build helper. Comparators are jNative,
-GraalVM Native Image and equivalent standalone C++.
+executable, or another project's build helper. Use the Gradle task
+`:benchmarks:compareImplementations` locally. Each target runs jNative's
+generated C++ and an independent handwritten C++ program. Desktop also
+runs GraalVM Native Image. Only the build host needs a JVM for verification.
+
+| `-PcomparisonPlatform` | Where measurements run | Requirements |
+| --- | --- | --- |
+| `host` (default) | Windows, Linux or macOS, including ARM64 hosts | CMake, desktop toolchain and Native Image |
+| `macos` | macOS with the macOS SDK | Mac with Xcode and Native Image |
+| `web` | WebAssembly in headless Chromium | Activated Emscripten SDK and Chrome |
+| `android` | Connected device or emulator | Android NDK and adb |
+| `ios-simulator` | Booted simulator | Mac with Xcode |
+| `ios` | Connected iPhone or iPad | Mac with Xcode 16 or later and development signing |
 
 The default `all` selection runs fifteen suites with **94 operations and 259 default
 size combinations**. The `general` suite covers integer arithmetic, interface dispatch,
-reference and typed-array allocation, list/map growth, cold string hashing, and
-string searches. String input preparation and output are outside measured
-regions; allocation and collection growth remain timed when those are the
-operation being measured.
+reference and typed-array allocation, list/map growth, cold string hashing and
+string searches. Timers exclude string input preparation and output. They
+include allocation and collection growth when measuring those operations.
 
-The runner uses CMake and GraalVM Native Image on Windows with MSVC or
-Linux with a C++ toolchain and `taskset`. On Linux only `nativeImage` is
-required in the properties file. Set it to the absolute path of the
-installed executable. The default Linux generator is `Unix Makefiles`.
+### Web and mobile
 
-For Windows, use the following configuration.
-Create `benchmarks/build/comparison-tools.properties` with installed tools:
+Run a single case first. Give each run a new name. Omit `comparisonCases`
+to run every case, or select a suite with `-PcomparisonSuite=algorithms`.
+
+```text
+./gradlew :benchmarks:compareImplementations -PcomparisonPlatform=web -PcomparisonCases=prefix-sum:4096 -PcomparisonRun=web-01
+./gradlew :benchmarks:compareImplementations -PcomparisonPlatform=android -PcomparisonCases=prefix-sum:4096 -PcomparisonRun=android-01
+./gradlew :benchmarks:compareImplementations -PcomparisonPlatform=ios-simulator -PcomparisonCases=prefix-sum:4096 -PcomparisonRun=simulator-01
+./gradlew :benchmarks:compareImplementations -PcomparisonPlatform=ios -PcomparisonCases=prefix-sum:4096 -PcomparisonRun=iphone-01
+```
+
+Both programs use [one CMake build](src/main/cpp/platform/CMakeLists.txt)
+for the selected SDK, ABI, Release configuration and floating-point rules.
+The C++ reference has its own entry point and does not link jNative.
+Timing excludes deployment, browser startup and console transport.
+These targets need no `comparisonTools` file. Their reports contain two
+implementations. Baselines and tuned container variants are desktop options.
+
+- **Web** uses the Emscripten SDK environment. Load it before running Gradle.
+  Use `-PwebBrowser=<executable>` to select Chromium. Each process loads a
+  fresh WebAssembly instance on a local server with cross-origin isolation.
+- **Android** needs `ANDROID_HOME` or `ANDROID_SDK_ROOT`. Select a device
+  with `ANDROID_SERIAL` if several are connected. The default ABI comes
+  from the device. Override it with `-PandroidAbi=arm64-v8a` for a compatible
+  device. Temporary executables are removed after the suite.
+- **iOS Simulator** uses the booted simulator. Set `SIMULATOR_UDID` to choose one.
+- **iOS devices** require `IOS_DEVICE`, `IOS_DEVELOPMENT_TEAM` and a dedicated
+  `IOS_BUNDLE_PREFIX` for which Xcode can sign both apps. The task installs
+  or replaces `<prefix>.generated` and `<prefix>.reference` and collects
+  their output with [devicectl --console](https://developer.apple.com/documentation/xcode-release-notes/xcode-16-release-notes).
+  The apps remain on the device after the run.
+
+### Desktop
+
+The runner uses CMake and GraalVM Native Image. Windows uses MSVC,
+Linux uses a C++ toolchain and `taskset`, and macOS uses Apple Clang.
+On Linux and macOS, set `nativeImage` in the properties file to the
+absolute path of the installed executable. Both default to `Unix Makefiles`.
+
+On Windows, create `benchmarks/build/comparison-tools.properties` with
+the paths to your installed tools.
 
 ```properties
 generator=Visual Studio 18 2026
@@ -57,58 +102,59 @@ vcvars=C:/path/to/Visual Studio/VC/Auxiliary/Build/vcvars64.bat
 nativeImage=C:/path/to/graalvm/bin/native-image.cmd
 ```
 
-Run from the repository root, choosing a new run name each time:
+Run from the repository root, choosing a new run name each time.
 
 ```text
-gradlew.bat :benchmarks:compareImplementations -PcomparisonTools=<absolute-properties-path> -PcomparisonRun=full-01
+./gradlew :benchmarks:compareImplementations -PcomparisonTools=<absolute-properties-path> -PcomparisonRun=full-01
 ```
 
-This task builds the same fixture bytecode with jNative and Native Image, builds
-its C++ counterpart, and verifies results before timing. It checks independent
-small inputs, fixture hashes, JVM checksums for every measured size/round count,
-and every measured sample. A verification failure stops the comparison.
+### Verification and results
 
-Outputs stay under the owning module's configured build directory:
-`compare/<run>/`. In `all` mode, `suite-status.csv` records every selected suite's
+The runner checks small inputs, fixture hashes, JVM checksums for each
+size and round count, and every measured sample. A verification failure
+stops the comparison for that suite.
+
+Results go to `compare/<run>/` under the benchmark module's configured
+build directory. In `all` mode, `suite-status.csv` records every selected suite's
 case count, PASS/FAIL, elapsed time, result path and failure-log path. Individual
 suites live in short numbered subdirectories. A failed suite does not prevent
 the others from running; any failed suite makes the overall task fail.
 Short build subdirectories keep native paths within Windows limits.
-For a single-suite run, `benchmark.properties` records inputs;
-`measurements/timings.csv` contains raw milliseconds for each implementation;
+For each suite, `benchmark.properties` records the inputs and
+`measurements/timings.csv` contains raw milliseconds for each implementation.
 `samples.csv` and `summary.csv` in that directory contain samples and median
 ranges. `verification.txt` records the checks. These are temporary execution
 outputs; the persistent performance history is `.performance/HISTORY.md` at the
 repository root.
 
 Full runs also write every selected case to one searchable HTML table and one
-combined CSV, including failed suites and duration warnings. Regenerate those
-outputs from a completed full run without repeating measurements:
+combined CSV, including failed suites and duration warnings. Use
+`reportComparison` to regenerate these files without repeating measurements.
 
 ```text
 gradlew.bat :benchmarks:reportComparison -PcomparisonRun=full-01
 ```
 
-Open `build/compare/full-01/all-cases.html`; the complete raw table is also in
-`all-cases.csv`. The report retains original and tuned C++ columns separately,
-uses the actual calibrated rounds, and refuses incomplete or duplicate timing
-rows from a supposedly successful suite. Failed suites retain every selected
-case with blank timings and an explicit status. The report reads a completed
-run and does not execute benchmarks or change the measurements.
+Open `build/compare/full-01/all-cases.html` or read the raw table in
+`all-cases.csv`. The report uses the actual calibrated rounds and rejects
+incomplete or duplicate timing rows from a successful suite. Failed suites
+retain every selected case with blank timings and an explicit status.
+Desktop reports show reference and tuned C++ results in separate columns.
 
 The case label combines suite, operation and numeric size, for example
 `map-probe:get-string:4096`. For map-probe lookups, the report also shows
 `LookupCount` (size × measured rounds) and nanoseconds per lookup for each
 implementation. Use those units to compare sizes with different work counts.
 
-The default uses three processes per implementation, three warmups and five
-samples per process and alternating implementation order. The tools properties
-accept hexadecimal CPU masks without a prefix. The default `affinity=1` pins
+The default uses three processes per implementation, with three warmups
+and five samples per process. The order alternates between processes.
+Windows and Linux accept hexadecimal CPU masks without a prefix in the
+tools file. The default `affinity=1` pins
 single-threaded cases to CPU 0. The default `workerAffinity=3` allows the worker
-cases to use CPUs 0 and 1. Use the same masks across builds. Each
-suite's builds finish before its calibration and measurements. Suites execute
-sequentially, so no compilation overlaps measured work. Each sample loops over the selected
-operation many times; it is not a single operation timing.
+cases to use CPUs 0 and 1. Use the same masks across builds. Other targets
+use the system scheduler. Suites run sequentially. Each suite finishes
+building before calibration and measurement. Each sample repeats the
+selected operation many times.
 
 `compareImplementations` first runs separate calibration pilots on every
 implementation, including an optional prior jNative control. It chooses one
@@ -137,9 +183,9 @@ Configure repetition with:
 | `comparisonCalibrate` | true | Set false to retain explicitly configured/default rounds |
 
 For a filtered comparison where a memory, GC or duration cap prevents a
-long enough sample, set `comparisonMaxBatchMillis` (Actions input
-`max_batch_millis`). Calibration chooses a common number of samples
-per measurement, up to 5000, using the fastest and slowest pilots.
+long enough sample, set `comparisonMaxBatchMillis`. Calibration uses the
+fastest and slowest pilots to choose a common number of samples per
+measurement, up to 5000.
 Each process runs three warmups and five measurements. Each sample
 repeats setup and cleanup outside the timer and must pass its own JVM
 checksum. `samples.csv` retains individual times. In `timings.csv`,
@@ -153,18 +199,21 @@ The C++ GC workload measures graph traversal and has no managed collector.
 chosen counts, and `timings.csv` includes `Rounds`, `TargetSampleMs` and
 `DurationStatus`. To replay exactly those counts, copy the resolved properties
 to a new file, set a new `runName` and `calibration.enabled=false`, then use the
-`benchmarkScores -PbenchmarkConfig=<absolute-properties-path>` task. Legacy
-benchmark configuration files keep their round counts unless they opt in with
+`benchmarkScores -PbenchmarkConfig=<absolute-properties-path>` task.
+To repeat the original calibration settings, use the saved
+`benchmark.properties` file and set a fresh `-PbenchmarkRun` name.
+The saved platform determines where the programs run. Older configurations
+default to desktop and keep their round counts unless they opt in with
 `calibration.enabled=true`.
 
-For a case that reports `slow-implementation-limit`, the ARM64 workflow
-accepts the same budget as `max_sample_millis`. Filter to the affected cases
-before increasing it. The minimum duration and shared round count still apply.
+For a case that reports `slow-implementation-limit`, filter to the affected cases
+before increasing `comparisonMaxSampleMillis`. The minimum duration and
+shared round count still apply.
 
 Select operations with
 `-PcomparisonCases=arithmetic:256` or
 `-PcomparisonCases=(dispatch|arithmetic):.*`. Set `-PcomparisonProcesses=6` for
-a longer comparison. To include a named prior jNative binary, set
+a longer comparison. To include a named prior jNative desktop binary, set
 `-PcomparisonBaseline=<absolute-executable-path>` using the same fixture and
 settings and select a single suite with `-PcomparisonSuite=<suite>`.
 Other implementations remain required comparisons.
@@ -326,7 +375,7 @@ speed. Separating insertion into preallocated storage, capacity expansion and
 allocation/reclamation would require additional probes; the current combined
 timing does not attribute the observed gap to any one of these costs.
 
-The focused `compareListGrowth` task builds and measures three native
+On desktop the focused `compareListGrowth` task builds and measures three native
 list candidates while preserving the original `Cpp` vector reference:
 
 ```text
@@ -368,9 +417,9 @@ scanning. Keys have deterministic hashes. Setup creates the keys, values and map
 before timing. Both `remove-insert` and `retain-removed` allocate entries during measurement.
 Each process runs one operation and size.
 
-The comparison tooling currently requires Windows, MSVC, CMake and a GraalVM
-installation with Native Image.
-Create a machine-specific properties file under this module's build directory:
+The separate Java and Native Image preparation tasks are desktop tools.
+For example, a Windows setup with MSVC uses a machine-specific properties
+file under this module's build directory.
 
 ```properties
 generator=Visual Studio 18 2026
