@@ -3,11 +3,25 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <type_traits>
 
 namespace {
 using namespace jnative;
+static_assert(std::is_trivially_destructible<OwnedField<Object*>>::value
+        && std::is_trivially_destructible<OrdinaryField<Object*>>::value
+        && std::is_trivially_destructible<ManagedField<Object*>>::value,
+        "Plain generated field slots must not require cleanup");
 void require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
 struct Cell final : Object { int value = 41; };
+struct PlainCell final : Object {
+    OwnedField<Object*> next;
+    PlainCell() noexcept { set_plain_type_id(1); }
+    void trace(Tracer& tracer) override { tracer.visit(next.get()); }
+};
+struct LeafCell final : Object {
+    int value = 0;
+    LeafCell() noexcept { set_plain_leaf_type_id(2); }
+};
 struct Failed final : Object { Failed() { throw std::runtime_error("constructor failure"); } };
 struct FailingTrace final : Object {
     Object* child;
@@ -21,7 +35,9 @@ struct FailingTrace final : Object {
 struct Cleanup final : Object {
     std::atomic<int>& destroyed;
     std::unique_ptr<int> native_resource{new int(73)};
-    explicit Cleanup(std::atomic<int>& destroyed) : destroyed(destroyed) {}
+    explicit Cleanup(std::atomic<int>& destroyed, bool leaf = false) : destroyed(destroyed) {
+        if (leaf) set_leaf_type_id(3);
+    }
     ~Cleanup() override { destroyed.fetch_add(1, std::memory_order_relaxed); }
 };
 int custom_frees = 0;
@@ -61,6 +77,30 @@ void shells(Heap& heap) {
     }
     heap.collect();
     require(heap.statistics().first == 1 && first->value == 41, "Shell roots were not respected");
+
+    int bounded = 0, full = 0;
+    auto factory = make_factory_callback<Cell>([&](int value) -> Object* {
+        ++full;
+        Cell* result = allocate_shell<Cell>();
+        result->value = value;
+        return result;
+    }, [&](Cell* instance, int value) {
+        ++bounded;
+        instance->value = value;
+    });
+    Object* result = nullptr;
+    require(factory.try_invoke(&result, 13), "Available slot missed the bounded constructor");
+    LocalRoot<Cell> direct(static_cast<Cell*>(result));
+    require(direct.get() && direct->value == 13 && bounded == 1 && !full,
+            "Available shell did not use its bounded initializer exactly once");
+    collections = heap.statistics().second;
+    require(!factory.try_invoke(&result, 17) && result == direct.get()
+            && bounded == 1 && !full && heap.statistics().second == collections,
+            "A failed shell reservation invoked Java or collected");
+    LocalRoot<Cell> fallback(static_cast<Cell*>(factory(17)));
+    require(fallback->value == 17 && direct->value == 13 && full == 1 && bounded == 1
+            && heap.statistics().second == collections + 1,
+            "The full factory failed to collect and initialize once");
 }
 
 void arrays(Heap& heap) {
@@ -420,6 +460,53 @@ void cache_budget(Heap& heap) {
 }
 void arena_ownership(Heap& heap) {
     heap.collection_threshold(100000);
+    // Exercise both an interior hole and a dead suffix with real monitors.
+    // A plain shell can still trace a leaf and must release its monitor.
+    {
+        auto first = allocate_shell<PlainCell>();
+        const auto hole = reinterpret_cast<std::uintptr_t>(first);
+        std::weak_ptr<Monitor> interior = first->monitor();
+        LocalRoot<PlainCell> kept(allocate_shell<PlainCell>());
+        auto child = allocate_shell<LeafCell>();
+        child->value = 19;
+        kept->next.set(child);
+        std::weak_ptr<Monitor> live = child->monitor();
+        std::weak_ptr<Monitor> tail = allocate_shell<LeafCell>()->monitor();
+        heap.collect();
+        require(interior.expired() && tail.expired() && !live.expired(),
+                "Shell sweep did not respect monitor lifetimes");
+        require(heap.statistics().first == 2 && static_cast<LeafCell*>(kept->next.get())->value == 19,
+                "Plain shell lost a reachable leaf");
+        auto reused = try_allocate_shell<PlainCell>(current_thread());
+        require(reused && reinterpret_cast<std::uintptr_t>(reused) == hole && !reused->next.get(),
+                "A recycled shell did not reuse and initialize the interior hole");
+        std::weak_ptr<Monitor> recycled = reused->monitor();
+        kept->next.set(nullptr);
+        heap.collect();
+        require(live.expired() && recycled.expired() && heap.statistics().first == 1,
+                "Dropped leaf or recycled shell retained its monitor");
+        require(!allocate_shell<PlainCell>()->next.get() && allocate_shell<LeafCell>()->value == 0,
+                "Recycled shell storage was not initialized");
+    }
+    heap.collect();
+    // A sweep can encounter several runs of ordinary shells interleaved
+    // with native cleanup, on full pages and on a partially filled page.
+    {
+        LocalRoot<PlainCell> prefix(allocate_shell<PlainCell>());
+        std::atomic<int> destroyed{0};
+        for (int pass = 1; pass <= 2; ++pass) {
+            for (int i = 0; i < 37; ++i) {
+                allocate<Cleanup>(destroyed, true);
+                for (int j = 0; j < 43; ++j)
+                    allocate_shell<PlainCell>()->next.set(prefix.get());
+            }
+            heap.collect();
+            require(destroyed.load() == pass * 37 && heap.statistics().first == 1,
+                    "Mixed pages lost native cleanup or retained dead shells");
+            require(!prefix->next.get(), "Reused a live shell while reclaiming a mixed page");
+        }
+    }
+    heap.collect();
     // This isolated heap fits this batch in one page. A complete sweep
     // should restart contiguous allocation without stale ownership bits.
     std::uintptr_t slots[32];
@@ -444,6 +531,30 @@ void arena_ownership(Heap& heap) {
                     "Small object suffix was not reclaimed in allocation order");
         }
         require(prefix->value == 73 && heap.statistics().first == 33, "Reclaimed a live prefix");
+    }
+    heap.collect();
+    // Leave a hole open across a second sweep which shortens the tail.
+    // Once that hole is filled, fresh slots must start after the survivor.
+    {
+        const auto low = reinterpret_cast<std::uintptr_t>(allocate<Cell>());
+        const auto high = reinterpret_cast<std::uintptr_t>(allocate<Cell>());
+        LocalRoot<Cell> middle(allocate<Cell>());
+        middle->value = 53;
+        LocalRoot<Cell> last(allocate<Cell>());
+        const auto tail = reinterpret_cast<std::uintptr_t>(last.get());
+        heap.collect();
+        LocalRoot<Cell> first(allocate_shell<Cell>());
+        const auto reused = reinterpret_cast<std::uintptr_t>(first.get());
+        require(reused == low || reused == high, "Lost the first free-list slot");
+        first->value = 67;
+        last.set(nullptr);
+        heap.collect();
+        auto second = allocate_shell<Cell>();
+        auto fresh = allocate_shell<Cell>();
+        require(reinterpret_cast<std::uintptr_t>(second) == (reused == low ? high : low)
+                && reinterpret_cast<std::uintptr_t>(fresh) == tail
+                && middle->value == 53 && first->value == 67 && heap.statistics().first == 4,
+                "Mixed hole and tail reuse lost a survivor or the next fresh slot");
     }
     heap.collect();
     // Allocation alone does not transfer native ownership to the collector.

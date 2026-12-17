@@ -81,6 +81,7 @@ final class ReadableMethodEmitter {
     private final Map<ArrayRead, ArraySnapshot> arrayReads = new HashMap<>();
     private final Map<Local, Object> localReadIdentities = new HashMap<>();
     private final Set<Object> checkedReceiverReads = new HashSet<>();
+    private final Set<Local> nonNullLocals = new HashSet<>();
     private final Map<Block, Loop> loops = new HashMap<>();
     private final Map<Loop, CountedLoop> countedLoops = new HashMap<>();
     private final Map<Loop, LoopRangePlan> loopRangePlans = new HashMap<>();
@@ -1285,6 +1286,9 @@ final class ReadableMethodEmitter {
         arrayReads.clear();
         localReadIdentities.clear();
         checkedReceiverReads.clear();
+        // Facts hold only on straight-line paths. A store replaces the
+        // previous fact and a merge starts with no assumptions about locals.
+        nonNullLocals.clear();
         stack.clear();
         stack.addAll(current.inputs);
         for(int i = current.start; i < current.end; ++i) {
@@ -1400,6 +1404,7 @@ final class ReadableMethodEmitter {
                                             JavaEffects.PURE,
                                             Set.of(local.name)));
                     value.receiver = local.receiver;
+                    value.nonNull = local.receiver || (opcode == ALOAD && nonNullLocals.contains(local));
                     value.expression.directLocal = local;
                     value.expression.readIdentity =
                             localReadIdentities.computeIfAbsent(local, ignored -> new Object());
@@ -1409,7 +1414,10 @@ final class ReadableMethodEmitter {
                 }
                 else if(opcode >= ISTORE && opcode <= ASTORE) {
                     if(local.receiver) fail("bytecode reassigns its receiver slot");
-                    block.steps.add(new Step(Kind.STORE, Expr.use(pop()), null, local, sourceLine));
+                    Value stored = pop();
+                    block.steps.add(new Step(Kind.STORE, Expr.use(stored), null, local, sourceLine));
+                    if(opcode == ASTORE && stored.nonNull) nonNullLocals.add(local);
+                    else nonNullLocals.remove(local);
                     localReadIdentities.remove(local);
                 }
                 else fail("unsupported local instruction " + opcode);
@@ -1807,20 +1815,14 @@ final class ReadableMethodEmitter {
                 expr(
                         operands,
                         v -> {
-                            String access =
-                                    isStatic
-                                            ? classReference(owner) + "::"
-                                            : receiver.receiver
-                                            ? owner.equals(method.id().owner())
-                                            ? "this->"
-                                            : "static_cast<"
-                                            + names.className(owner)
-                                            + "*>(this)->"
-                                            : "static_cast<"
-                                            + names.className(owner)
-                                            + "*>(::jnative::require_non_null("
-                                            + v.getFirst()
-                                            + "))->";
+                            String access;
+                            if(isStatic) access = classReference(owner) + "::";
+                            else if(receiver.receiver && owner.equals(method.id().owner())) access = "this->";
+                            else {
+                                String target = receiver.receiver ? "this" : v.getFirst();
+                                if(!receiver.nonNull) target = "::jnative::require_non_null(" + target + ")";
+                                access = "static_cast<" + names.className(owner) + "*>(" + target + ")->";
+                            }
                             String ordinary = access
                                     + name
                                     + (put
@@ -2122,7 +2124,7 @@ final class ReadableMethodEmitter {
                 ? backend.packedFloatCopy(program.methods().get(declaration)) : null;
         Value receiver = isStatic ? null : pop();
         if(call.owner.equals("java/lang/Object") && call.name.equals("<init>")) {
-            if(!receiver.receiver)
+            if(!receiver.nonNull)
                 effect(
                         expr(
                                 List.of(receiver),
@@ -2135,7 +2137,7 @@ final class ReadableMethodEmitter {
         // are retained separately by exceptional liveness, just like field checks.
         // start() leaves a non-null map in the single-assignment iterator
         // slot. The view passed to the factory still needs its own check.
-        if(receiver != null && !receiver.receiver && !localCursorRead(call)
+        if(receiver != null && !receiver.nonNull && !localCursorRead(call)
                 && (receiver.expression == null || receiver.expression.directLocal == null
                         || !receiver.type.equals(receiver.expression.directLocal.type)
                         || checkedReceiverReads.add(receiver.expression.readIdentity))) {
@@ -2340,7 +2342,8 @@ final class ReadableMethodEmitter {
             case NEW -> {
                 String expression;
                 if(!program.platform(owner)) {
-                    effect(Expr.text(classReference(owner) + "::ensure_initialized()", JavaEffects.INITIALIZE));
+                    if(!backend.emptyInitialization(owner))
+                        effect(Expr.text(classReference(owner) + "::ensure_initialized()", JavaEffects.INITIALIZE));
                     boolean shell = backend.objectShell(program.classes().get(owner));
                     expression = (shell ? "::jnative::allocate_shell<" : "::jnative::allocate<")
                             + names.className(owner) + ">()";
@@ -2802,7 +2805,7 @@ final class ReadableMethodEmitter {
         String name;
         final Expr expression;
         boolean rootedReferences;
-        boolean inline, receiver, shared;
+        boolean inline, receiver, nonNull, shared;
         Value alias;
         ScalarArray scalarArray;
 
@@ -2813,6 +2816,8 @@ final class ReadableMethodEmitter {
                             : type;
             this.name = name;
             this.expression = expression;
+            // The allocation helpers either return a live object or throw.
+            nonNull = expression != null && expression.javaEffects.has(JavaEffects.Kind.ALLOCATION);
             this.rootedReferences = rootedReferences;
         }
 
@@ -4011,6 +4016,13 @@ final class ReadableMethodEmitter {
         for(Handler handler : protection.handlers) entries.add(handler.entry);
         Block join = normalExit == null ? null : commonSuccessor(entries);
         if(join == null) join = normalExit;
+        // With no normal exit, only the matching handler can continue.
+        // End the C++ catch after assigning its Java local so later try
+        // blocks do not run inside an unrelated exception handler.
+        if(normalExit == null && entries.size() == 1) {
+            Block handler = entries.getFirst();
+            if(handler.start == protection.end && handler.caughtStore != null) join = handler;
+        }
         if(protection.contains(join)) fail("exception region re-enters its protected body");
         Node body = region(protection.entry, normalExit, context.inside(protection), visited);
         Node normalTail = region(normalExit, join, context, visited);

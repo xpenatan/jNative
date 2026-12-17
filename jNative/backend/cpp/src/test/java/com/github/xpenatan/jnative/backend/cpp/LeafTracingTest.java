@@ -42,7 +42,7 @@ class LeafTracingTest {
         var request = new NativeBuildRequest(List.of(directory), "Graph", directory.resolve("out"),
                 null, null, "leaf-tracing", BuildType.DEBUG, false);
         var classes = new CppEmitter().emit(new BytecodeCompiler().compile(request), request);
-        String leaf = "Object::set_leaf_type_id(class_id)";
+        String leaf = "Object::set_plain_leaf_type_id(class_id)";
         assertTrue(classes.get("classes/Point.hpp").contains(leaf));
         String main = classes.get("classes/Graph.cpp");
         assertTrue(classes.get("classes/Point.hpp").contains("Point() noexcept"));
@@ -51,6 +51,10 @@ class LeafTracingTest {
         assertTrue(main.contains("allocate_shell<::generated::Score>()"), main);
         assertTrue(main.contains("allocate<::generated::Child>()"), main);
         assertFalse(main.contains("allocate_shell<::generated::Child>"), main);
+        assertTrue(classes.get("classes/Container.hpp").contains("Object::set_plain_type_id(class_id)"));
+        for(String name : List.of("Parent", "Child", "Open")) {
+            assertTrue(classes.get("classes/" + name + ".hpp").contains("Object::set_type_id(class_id)"), name);
+        }
         for(String name : List.of("Parent", "Child", "Container", "Open")) {
             assertFalse(classes.get("classes/" + name + ".hpp").contains(leaf), name);
         }

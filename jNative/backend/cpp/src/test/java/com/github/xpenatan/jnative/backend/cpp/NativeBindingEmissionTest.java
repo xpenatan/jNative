@@ -180,9 +180,16 @@ class NativeBindingEmissionTest {
                 }
                 class FaceImpl implements Face { public int apply(Object value) { return 55; } }
                 class InheritedDefault extends FaceImpl {}
+                final class Parcel {
+                    final long id;
+                    final Object payload;
+                    Parcel(long id, Object payload) { this.id = id; this.payload = payload; }
+                }
                 public class Demo {
                     static int driver(Base base, Middle inherited, Face face, InheritedDefault defaults, Object object) { return 0; }
                     static int factory() { return 77; }
+                    static Parcel pack(long id, Object value) { return new Parcel(id, value); }
+                    static Parcel adjusted(long id, Object value) { return new Parcel(id + 1, value); }
                     public static void main(String[] args) {
                         new OtherChild();
                         driver(new Child(), new Leaf(), new FaceImpl(), new InheritedDefault(), new Object());
@@ -205,11 +212,13 @@ class NativeBindingEmissionTest {
         String invocation = "Lcom/github/xpenatan/jnative/interop/NativeImport$Invocation;";
         binding.values = new ArrayList<>(List.of("value", "jnative::driver", "managed", true,
                 "callbacks", List.of("Base.read(Ljava/lang/Object;)I", "Middle.value()I", "Face.apply(Ljava/lang/Object;)I",
-                        "InheritedDefault.chosen()I", "java/lang/Object.hashCode()I", "Demo.factory()I", "Parent.value()I"),
-                "callbackReceivers", List.of(0, 1, 2, 3, 4, -1, 1),
+                        "InheritedDefault.chosen()I", "java/lang/Object.hashCode()I", "Demo.factory()I", "Parent.value()I",
+                        "Demo.pack(JLjava/lang/Object;)LParcel;", "Demo.adjusted(JLjava/lang/Object;)LParcel;"),
+                "callbackReceivers", List.of(0, 1, 2, 3, 4, -1, 1, -1, -1),
                 "callbackKinds", List.of(new String[]{invocation, "VIRTUAL"}, new String[]{invocation, "VIRTUAL"},
                         new String[]{invocation, "INTERFACE"}, new String[]{invocation, "VIRTUAL"},
-                        new String[]{invocation, "VIRTUAL"}, new String[]{invocation, "STATIC"}, new String[]{invocation, "SPECIAL"})));
+                        new String[]{invocation, "VIRTUAL"}, new String[]{invocation, "STATIC"}, new String[]{invocation, "SPECIAL"},
+                        new String[]{invocation, "STATIC"}, new String[]{invocation, "STATIC"})));
         nativeMethod.invisibleAnnotations = List.of(binding);
         ClassWriter writer = new ClassWriter(0);
         owner.accept(writer);
@@ -258,6 +267,7 @@ class NativeBindingEmissionTest {
         assertTrue(driver.contains("static_cast<::generated::Base*>(::jnative::require_non_null(receiver))->read(arg0)"), driver);
         assertFalse(driver.contains("->Child::read") || driver.contains("->OtherChild::read"), driver);
         assertFalse(driver.contains("+[]"), driver);
+        assertFalse(driver.contains("make_factory_callback<"), driver);
         assertTrue(driver.contains(">(" + names.call(dispatchedCallbacks.get(2)) + ")"), driver);
 
         binding.values.addAll(List.of("callbacksSynchronous", true, "boundedCallbacks", true));
@@ -266,11 +276,55 @@ class NativeBindingEmissionTest {
         Files.write(directory.resolve("Demo.class"), writer.toByteArray());
         sources = new CppEmitter().emit(new BytecodeCompiler().compile(request), request);
         driver = body(sources.get("classes/Demo.cpp"), "driver");
-        assertTrue(driver.contains("make_runtime_callback("), driver);
-        assertTrue(driver.contains("RootFrame<2> callback_roots; callback_roots.slot(0) = receiver; "
+        assertTrue(driver.contains("make_runtime_callback(\n"), driver);
+        // Only the direct factory may initialize a reserved shell. The
+        // second argument follows a two-slot long in the bytecode.
+        String helper = "make_factory_callback<::generated::Parcel>";
+        String descriptor = "(JLjava/lang/Object;)LParcel;";
+        int start = driver.indexOf(helper);
+        int pack = driver.indexOf(CppEmitter.symbol(new Program.MethodId("Demo", "pack", descriptor)) + "(arg0, arg1)");
+        int init = driver.indexOf("instance->initialize(arg0, arg1);");
+        int adjusted = driver.indexOf(CppEmitter.symbol(new Program.MethodId("Demo", "adjusted", descriptor)) + "(arg0, arg1)");
+        assertTrue(start >= 0 && start < pack && pack < init && init < adjusted, driver);
+        assertEquals(start, driver.lastIndexOf(helper), driver);
+        assertTrue(driver.replaceAll("\\s+", " ").contains("RootFrame<2> callback_roots; callback_roots.slot(0) = receiver; "
                 + "callback_roots.slot(1) = arg0; return static_cast<::generated::Base*"), driver);
         assertTrue(driver.contains("case ::generated::Child::class_id:"), driver);
         assertTrue(driver.contains("case ::generated::OtherChild::class_id:"), driver);
+    }
+
+    @Test void onlyUnchangedVirtualCallbacksUseTheDeclaredImplementation() throws Exception {
+        Path source = directory.resolve("Demo.java");
+        for (String override : List.of("", "protected int hash(Object key) { return 7; }",
+                "protected boolean keysEqual(Object a, Object b) { return a == b; }")) {
+            Files.writeString(source, """
+                    import java.util.LinkedHashMap;
+                    public class Demo {
+                        static class Ordered extends LinkedHashMap<Object, Object> {
+                            %s
+                        }
+                        public static void main(String[] args) {
+                            Ordered map = new Ordered();
+                            map.put(args, args);
+                            System.out.println(map.remove(args) == args);
+                        }
+                    }
+                    """.formatted(override));
+            assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                    "-g", "-d", directory.toString(), source.toString()));
+            var request = request();
+            var program = new BytecodeCompiler().compile(request);
+            String hash = new CppEmitter().emit(program, request).get("classes/java/util/HashMap.cpp");
+            for (String operation : List.of("put", "remove")) {
+                int start = hash.indexOf("::jnative::hashmap_" + operation + "(");
+                assertTrue(start >= 0, hash);
+                String driver = hash.substring(start, hash.indexOf("\n}", start));
+                // Even when the only instantiated class overrides one hook,
+                // the other hook must still resolve to its base implementation.
+                assertEquals(override.isEmpty() ? 2 : 1,
+                        driver.lines().filter(line -> line.contains("make_declared_callback(")).count(), driver);
+            }
+        }
     }
 
     @Test void runtimeHashAttemptsHonorGeneratedOverridesAndEffectiveBindings() throws Exception {
@@ -296,6 +350,8 @@ class NativeBindingEmissionTest {
         Program program = new BytecodeCompiler().compile(request);
         String hash = new CppEmitter().emit(program, request).get("classes/java/util/HashMap.cpp");
         assertNotNull(hash);
+        // Only the base map is instantiated in this program.
+        assertFalse(hash.contains("make_declared_callback("), hash);
         int plain = hash.indexOf("case ::generated::Demo_Plain::class_id:");
         assertTrue(plain >= 0, hash);
         assertTrue(hash.startsWith("return ::jnative::try_object_hash", hash.indexOf("return ", plain)), hash);
@@ -482,7 +538,7 @@ class NativeBindingEmissionTest {
                 int start = cpp.indexOf("// " + method.id());
                 assertTrue(start >= 0, method.id().toString());
                 String driver = cpp.substring(start, cpp.indexOf("\n}", start));
-                assertTrue(driver.contains("::" + binding.symbol() + "(arg0"), driver);
+                assertTrue(driver.replaceAll("\\s+", "").contains("::" + binding.symbol() + "(arg0"), driver);
                 assertFalse(driver.contains("LocalRoot"), driver);
                 assertFalse(driver.contains("ensure_initialized"), driver);
                 assertFalse(driver.contains("safepoint"), driver);

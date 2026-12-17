@@ -175,6 +175,9 @@ JNATIVE_NOINLINE void hashmap_grow(Object* receiver, State fields, MakeBuckets m
     if (size >= (1 << 30)) return;
     grown.set(make_buckets(size << 1));
     auto* grown_array = reference_array(grown.get());
+    // Check the new table once. A mask of (positive length - 1)
+    // bounds every destination slot, including negative hashes.
+    grown_array->bounds(0);
     const std::int32_t mask = grown_array->length - 1;
     const bool spread = fields.spread.get(map.get());
     const bool compatible = grown_array->accepts_any_reference
@@ -185,22 +188,23 @@ JNATIVE_NOINLINE void hashmap_grow(Object* receiver, State fields, MakeBuckets m
     // reference is store-compatible without checking each node's type again.
     // Relinking can detach the unprocessed suffix. Only the cursor survives
     // a poll, so publish it there instead of updating two roots per node.
-    auto& heap = roots.heap();
+    LoopSafepoint polls(roots.heap());
+    auto* input = source_array->elements.get();
+    auto* output = grown_array->elements.get();
     std::uint32_t work = 0;
     for (std::int32_t i = 0; i < size; ++i) {
-        Object* node = source_array->elements[i].get();
+        Object* node = input[i].get();
         while (node) {
             Object* next = fields.next.get(node);
             std::int32_t slot = hashmap_index_hash(fields.hash.get(node), spread) & mask;
-            grown_array->bounds(slot);
-            auto& entry = grown_array->elements[static_cast<std::uint32_t>(slot)];
+            auto& entry = output[slot];
             fields.next.set(node, entry.get());
             if (compatible) entry.set(node);
             else reference_set_in_bounds(grown_array, slot, node);
             node = next;
-            if ((++work & 1023) == 0 && heap.collection_pending()) poll_with_roots(heap, node);
+            if ((++work & 1023) == 0 && polls.pending()) poll_with_roots(roots.heap(), node);
         }
-        if ((++work & 1023) == 0) heap.poll_if_requested();
+        if ((++work & 1023) == 0) polls.poll();
     }
     fields.buckets.set(map.get(), grown.get());
     fields.threshold.set(map.get(), static_cast<float>(grown_array->length) * fields.load.get(map.get()));
@@ -245,14 +249,16 @@ JNATIVE_NOINLINE void hashmap_spread(Object* map, ReferenceArray* table, State f
     fields.spread.set(map, true);
 }
 
+// Borrow the factory for the duration of put. In particular a replacement
+// should neither copy nor invoke the full and bounded constructor callbacks.
 template<class MakeNode>
-inline Object* hashmap_try_node(MakeNode, std::int32_t, Object*, Object*, Object*) {
+inline Object* hashmap_try_node(const MakeNode&, std::int32_t, Object*, Object*, Object*) {
     return nullptr;
 }
 
 template<class Full, class Bounded>
-inline Object* hashmap_try_node(RuntimeCallback<Full, Bounded> factory, std::int32_t code,
-                                Object* key, Object* value, Object* first) {
+JNATIVE_FORCEINLINE Object* hashmap_try_node(const RuntimeCallback<Full, Bounded>& factory,
+        std::int32_t code, Object* key, Object* value, Object* first) {
     Object* node = nullptr;
     return factory.try_invoke(&node, code, key, value, first) ? node : nullptr;
 }
@@ -261,7 +267,7 @@ inline Object* hashmap_try_node(RuntimeCallback<Full, Bounded> factory, std::int
 // visible while the callback protects its own arguments during allocation.
 template<class MakeNode>
 JNATIVE_NOINLINE Object* hashmap_make_node(Object* receiver, Object* key, Object* value,
-        std::int32_t code, HashMapBucket bucket, MakeNode make_node) {
+        std::int32_t code, HashMapBucket bucket, const MakeNode& make_node) {
     RootFrame<2> roots;
     roots.slot(0) = receiver;
     roots.slot(1) = bucket.table;
@@ -272,12 +278,13 @@ JNATIVE_NOINLINE Object* hashmap_make_node(Object* receiver, Object* key, Object
 // Keep those costs out of the common successful probe in hashmap_put.
 template<class State, class MakeNode, class MakeBuckets>
 JNATIVE_NOINLINE Object* hashmap_insert(Object* map, Object* key, Object* value, std::int32_t code,
-                      HashMapBucket bucket, State fields, MakeNode make_node, MakeBuckets make_buckets) {
+                      HashMapBucket bucket, State fields, const MakeNode& make_node, MakeBuckets make_buckets) {
     Object* node = hashmap_try_node(make_node, code, key, value, bucket.first);
     if (!node) node = hashmap_make_node(map, key, value, code, bucket, make_node);
-    // Publish the new node before the next poll. The table cannot move
-    // during allocation and both spread and growth root their own inputs.
-    reference_set_in_bounds(bucket.table, bucket.slot, node);
+    // HashMap's private factories create only final Node instances and
+    // Node[] tables. The masked slot stays valid in the rooted, nonmoving
+    // table during allocation. Publish through the ordinary field store.
+    bucket.table->elements[bucket.slot].set(node);
     Object* previous = fields.tail.get(map);
     fields.before.set(node, previous);
     if (!previous) fields.head.set(map, node);
@@ -297,7 +304,7 @@ JNATIVE_NOINLINE Object* hashmap_insert(Object* map, Object* key, Object* value,
 template<class State, class Hash, class Equals, class MakeNode, class MakeBuckets>
 JNATIVE_NOINLINE Object* hashmap_put_slow(Object* receiver, Object* key, Object* value,
         std::int32_t code, bool hashed, State fields, Hash hash, Equals equals,
-        MakeNode make_node, MakeBuckets make_buckets) {
+        const MakeNode& make_node, MakeBuckets make_buckets) {
     RootFrame<4> roots;
     FrameRoot<> map(roots.slot(0), receiver);
     FrameRoot<> wanted(roots.slot(1), key);
@@ -315,14 +322,23 @@ JNATIVE_NOINLINE Object* hashmap_put_slow(Object* receiver, Object* key, Object*
     return hashmap_insert(map.get(), wanted.get(), replacement.get(), code, bucket, fields, make_node, make_buckets);
 }
 
+// Subclasses that inherit both hooks can use the same bounded probe.
+// If either callback can dispatch to an override, retain the exact-class
+// check and the rooted driver for all other receivers.
+template<class Hash, class Equals, class Buckets>
+inline bool hashmap_default_hooks(Object* map, const Buckets& buckets) {
+    return Hash::calls_declared_method && Equals::calls_declared_method
+            ? map != nullptr : buckets.exact_owner(map);
+}
+
 template<class Hash, class Equals, class MakeNode, class MakeBuckets, class HashCode,
          class ObjectEquals, class... Fields>
 JNATIVE_FORCEINLINE Object* hashmap_put(Object* receiver, Object* key, Object* value, Hash hash, Equals equals,
-        MakeNode make_node, MakeBuckets make_buckets, HashCode hash_code,
+        const MakeNode& make_node, MakeBuckets make_buckets, HashCode hash_code,
         ObjectEquals object_equals, Fields... accessors) {
     auto fields = HashMapState<Fields...>{accessors...};
     std::int32_t code = 0;
-    if (!fields.buckets.exact_owner(receiver) || (key && !hash_code.try_invoke(&code, key)))
+    if (!hashmap_default_hooks<Hash, Equals>(receiver, fields.buckets) || (key && !hash_code.try_invoke(&code, key)))
         return hashmap_put_slow(receiver, key, value, 0, false, fields, hash, equals, make_node, make_buckets);
     const auto original = code;
     code ^= unsigned_shift(code, 16);
@@ -358,43 +374,69 @@ JNATIVE_FORCEINLINE Object* hashmap_put(Object* receiver, Object* key, Object* v
     return hashmap_insert(receiver, key, value, code, bucket, fields, make_node, make_buckets);
 }
 
-template<class Hash, class Equals, class... Fields>
-Object* hashmap_remove(Object* receiver, Object* key, Hash hash, Equals equals, Fields... accessors) {
-    auto fields = HashMapState<Fields...>{accessors...};
-    RootFrame<7> roots;
+// No callbacks or polls remain after a match. Read the current table again
+// because a Java equality callback may have changed it during the search.
+template<class State>
+inline Object* hashmap_unlink(Object* map, Object* previous, Object* node, std::int32_t slot, State fields) {
+    Object* next = fields.next.get(node);
+    if (previous) fields.next.set(previous, next);
+    else reference_set(fields.buckets.get(map), slot, next);
+    Object* before = fields.before.get(node);
+    Object* after = fields.after.get(node);
+    // An escaped Map.Entry must not keep the insertion-order list alive.
+    // Iterators save their successor before returning an entry. Keep the
+    // bucket link intact for searches inside reentrant equality callbacks.
+    if (before) {
+        fields.after.set(before, after);
+        fields.before.set(node, nullptr);
+    } else fields.head.set(map, after);
+    if (after) {
+        fields.before.set(after, before);
+        fields.after.set(node, nullptr);
+    } else fields.tail.set(map, before);
+    fields.count.set(map, sub(fields.count.get(map), 1));
+    fields.changes.set(map, add(fields.changes.get(map), 1));
+    return fields.value.get(node);
+}
+
+template<class State, class Hash, class Equals>
+JNATIVE_NOINLINE Object* hashmap_remove_slow(Object* receiver, Object* key, std::int32_t code, bool hashed,
+        State fields, Hash hash, Equals equals) {
+    RootFrame<4> roots;
     FrameRoot<> map(roots.slot(0), receiver);
     FrameRoot<> wanted(roots.slot(1), key);
     FrameRoot<> previous(roots.slot(2));
     FrameRoot<> node(roots.slot(3));
-    FrameRoot<> before(roots.slot(4));
-    FrameRoot<> after(roots.slot(5));
-    FrameRoot<> next(roots.slot(6));
-    std::int32_t code = hash(map.get(), wanted.get());
-    Object* buckets = fields.buckets.get(map.get());
-    std::int32_t slot = hashmap_index_hash(code, fields.spread.get(map.get())) & (array_length(buckets) - 1);
-    node.set(reference_get(buckets, slot));
+    if (!hashed) code = hash(map.get(), wanted.get());
+    auto bucket = hashmap_bucket(map.get(), hashmap_index_hash(code, fields.spread.get(map.get())), fields);
+    node.set(bucket.first);
     std::uint32_t work = 0;
     while (node.get()) {
         if (fields.hash.get(node.get()) == code
-                && equals(map.get(), wanted.get(), fields.key.get(node.get()))) {
-            next.set(fields.next.get(node.get()));
-            if (!previous.get()) reference_set(fields.buckets.get(map.get()), slot, next.get());
-            else fields.next.set(previous.get(), next.get());
-            before.set(fields.before.get(node.get()));
-            after.set(fields.after.get(node.get()));
-            if (!before.get()) fields.head.set(map.get(), after.get());
-            else fields.after.set(before.get(), after.get());
-            if (!after.get()) fields.tail.set(map.get(), before.get());
-            else fields.before.set(after.get(), before.get());
-            fields.count.set(map.get(), sub(fields.count.get(map.get()), 1));
-            fields.changes.set(map.get(), add(fields.changes.get(map.get()), 1));
-            return fields.value.get(node.get());
-        }
+                && equals(map.get(), wanted.get(), fields.key.get(node.get())))
+            return hashmap_unlink(map.get(), previous.get(), node.get(), bucket.slot, fields);
         previous.set(node.get());
         node.set(fields.next.get(node.get()));
         if ((++work & 1023) == 0) safepoint();
     }
     return nullptr;
+}
+
+template<class Hash, class Equals, class HashCode, class... Fields>
+inline Object* hashmap_remove(Object* receiver, Object* key, Hash hash, Equals equals,
+        HashCode hash_code, Fields... accessors) {
+    auto fields = HashMapState<Fields...>{accessors...};
+    std::int32_t original = 0;
+    if (!hashmap_default_hooks<Hash, Equals>(receiver, fields.buckets) || (key && !hash_code.try_invoke(&original, key)))
+        return hashmap_remove_slow(receiver, key, 0, false, fields, hash, equals);
+    const auto code = original ^ unsigned_shift(original, 16);
+    auto bucket = hashmap_bucket(receiver, fields.spread.get(receiver) ? code : original, fields);
+    if (!bucket.first) return nullptr;
+    // HashMap.keysEqual accepts identity before calling user code. Keep
+    // equality and collision traversal rooted, without hashing twice.
+    if (fields.hash.get(bucket.first) == code && fields.key.get(bucket.first) == key)
+        return hashmap_unlink(receiver, nullptr, bucket.first, bucket.slot, fields);
+    return hashmap_remove_slow(receiver, key, code, true, fields, hash, equals);
 }
 
 template<class Buckets, class Head, class Tail, class Count, class Changes>

@@ -90,6 +90,15 @@ fall through to a native base implementation. Object hashing uses this for
 identity hashes and already-cached string hashes; string substitutions and
 uncached strings retain the full callback.
 
+Built-in drivers can also inspect `calls_declared_method` on a virtual
+callback. The compiler sets it when a reachable subclass inherits the
+method and every receiver selects the original declaration. Programs
+with only the base class keep the exact-class driver. A single overriding
+target can be dispatched directly but does not satisfy this condition.
+The flag conveys no guarantee about allocation, exceptions or safepoints.
+HashMap uses it for inherited hash and equality hooks and still checks
+each key callback separately.
+
 `registeredReflection` limits generated-field access and generated behavior to
 emitted reflection registrations, alongside runtime representations and declared
 callbacks/adapters. Registered fields, constructors, methods and their dependencies
@@ -104,7 +113,7 @@ analysis still follows synchronous callbacks when their caller runs on a worker.
 `ClasslibInventoryTest` writes the compiled method/source and platform binding
 inventories under `jNative/compiler/build/reports`. It validates native bindings
 and rejects Java control-flow loops or direct helper recursion outside the fixed
-boxing-cache initializers. Conformance tests additionally exercise dynamic
+boxing-cache initializers. Core JUnit tests additionally exercise dynamic
 callbacks, reentrancy, partial failures and concurrent collection. The full
 migration plan and measured results are in `.plan/classlib-native-kernels.md`.
 

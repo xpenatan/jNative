@@ -1572,8 +1572,12 @@ public final class CppEmitter implements Opcodes {
         if(!nativeRoots && !binding.bounded()) line("    ::jnative::safepoint();");
         for(NativeBinding.Callback callback : binding.callbacks())
             args.add(callbackPointer(callback, binding.runtimeOnly(), binding.boundedCallbacks()));
+        var owners = new LinkedHashMap<String, String>();
+        var aliases = new HashSet<String>();
         for(NativeBinding.Field field : binding.fields()) {
-            String owner = className(field.owner());
+            String owner = binding.runtimeOnly()
+                    ? owners.computeIfAbsent(field.owner(), key -> CppNames.unique(names.simpleName(key) + "Fields", aliases))
+                    : className(field.owner());
             String member = fieldName(field.owner(), field.name(), field.descriptor());
             if(binding.runtimeOnly())
                 args.add("::jnative::BoundNativeFieldAccess<" + owner + ", decltype(" + owner + "::" + member
@@ -1583,21 +1587,26 @@ public final class CppEmitter implements Opcodes {
         }
         Type result = Type.getReturnType(method.id().descriptor());
         line("    try {");
+        owners.forEach((owner, alias) -> line("        using " + alias + " = " + className(owner) + ";"));
+        boolean multiline = binding.runtimeOnly() && (!binding.callbacks().isEmpty() || !owners.isEmpty());
+        String arguments = multiline ? "\n" + String.join(",\n", args).indent(12).stripTrailing() : String.join(", ", args);
         line("        " + (result.equals(Type.VOID_TYPE) ? "" : "return ") + "::" + binding.symbol()
-                + "(" + String.join(", ", args) + ");");
+                + "(" + arguments + ");");
         line("    } catch (const ::jnative::Thrown&) { throw; }");
         line("    catch (const std::bad_alloc&) { ::jnative::raise(\"java/lang/OutOfMemoryError\"); }");
         line("    catch (const std::exception& error) { ::jnative::raise_native(error); }");
     }
 
     private String callbackPointer(NativeBinding.Callback callback, boolean runtimeOnly, boolean boundedCallbacks) {
-        boolean optional = boundedCallbacks && (callback.invocation() == NativeBinding.Invocation.VIRTUAL
-                || callback.invocation() == NativeBinding.Invocation.INTERFACE);
-        String full = callbackFunction(callback, runtimeOnly, boundedCallbacks);
-        if(runtimeOnly && boundedCallbacks && callback.invocation() == NativeBinding.Invocation.STATIC)
-            return factoryCallback(callback.method(), full);
-        if(!optional) return full;
         MethodId id = callback.method();
+        boolean viaInterface = callback.invocation() == NativeBinding.Invocation.INTERFACE;
+        boolean virtual = viaInterface || callback.invocation() == NativeBinding.Invocation.VIRTUAL;
+        MethodId direct = runtimeOnly && virtual ? directTarget(new MethodInsnNode(
+                viaInterface ? INVOKEINTERFACE : INVOKEVIRTUAL, id.owner(), id.name(), id.descriptor(), viaInterface)) : null;
+        String full = callbackFunction(callback, runtimeOnly, boundedCallbacks, direct);
+        if(runtimeOnly && boundedCallbacks && callback.invocation() == NativeBinding.Invocation.STATIC)
+            return factoryCallback(id, full);
+        if(!boundedCallbacks || !virtual) return full;
         Type returned = Type.getReturnType(id.descriptor());
         String result = type(returned);
         var declarations = new ArrayList<>(List.of(result + "* result", "::jnative::Object* receiver"));
@@ -1607,11 +1616,11 @@ public final class CppEmitter implements Opcodes {
             declarations.add(type(parameters[i]) + " arg" + i);
             args.add("arg" + i);
         }
-        StringBuilder bounded = new StringBuilder("[](").append(String.join(", ", declarations))
-                .append(") -> bool { if (!receiver) return false; switch (receiver->type_id()) { ");
         Map<MethodId, List<String>> implementations = new LinkedHashMap<>();
+        boolean hasSubtype = false;
         for(String implementation : new TreeSet<>(program.instantiatedClasses())) {
             if(program.platform(implementation) || !subtype(implementation, id.owner())) continue;
+            if(!implementation.equals(id.owner())) hasSubtype = true;
             MethodId target;
             try { target = resolve(implementation, id.name(), id.descriptor()); }
             catch(CompilerException unresolved) { continue; }
@@ -1620,41 +1629,56 @@ public final class CppEmitter implements Opcodes {
                     || isInterface(target.owner()) || !methodEffects.bounded(target))) continue;
             implementations.computeIfAbsent(target, ignored -> new ArrayList<>()).add(implementation);
         }
-        for(var entry : implementations.entrySet()) {
-            MethodId target = entry.getKey();
-            if(!boundedRuntimeAttempt(target).isEmpty()) continue;
-            for(String implementation : entry.getValue())
-                bounded.append("case ").append(className(implementation)).append("::class_id: ");
-            if(!returned.equals(Type.VOID_TYPE)) bounded.append("*result = ");
-            bounded.append("static_cast<").append(className(target.owner())).append("*>(receiver)->")
-                    .append(names.simpleName(target.owner())).append("::").append(memberName(target))
-                    .append('(').append(String.join(", ", args)).append("); return true; ");
-        }
         // Many classes inherit one runtime implementation. Keep those type-id
         // groups out of the small dispatch for concrete Java implementations;
         // otherwise they can force an indirect jump table for a few tiny methods.
-        if(implementations.keySet().stream().anyMatch(target -> !boundedRuntimeAttempt(target).isEmpty())) {
-            bounded.append("default: break; } switch (receiver->type_id()) { ");
-            for(var entry : implementations.entrySet()) {
-                String attempt = boundedRuntimeAttempt(entry.getKey());
-                if(attempt.isEmpty()) continue;
-                for(String implementation : entry.getValue())
-                    bounded.append("case ").append(className(implementation)).append("::class_id: ");
-                bounded.append("return ::").append(attempt).append("(result, receiver")
-                        .append(args.isEmpty() ? "" : ", " + String.join(", ", args)).append("); ");
+        var javaCases = new StringBuilder();
+        var runtimeCases = new StringBuilder();
+        String arguments = String.join(", ", args);
+        String runtimeArgs = "(result, receiver" + (args.isEmpty() ? "" : ", " + arguments) + ")";
+        for(var entry : implementations.entrySet()) {
+            MethodId target = entry.getKey();
+            String attempt = boundedRuntimeAttempt(target);
+            var cases = attempt.isEmpty() ? javaCases : runtimeCases;
+            for(String implementation : entry.getValue())
+                cases.append("case ").append(className(implementation)).append("::class_id:\n");
+            if(attempt.isEmpty()) {
+                cases.append("    ");
+                if(!returned.equals(Type.VOID_TYPE)) cases.append("*result = ");
+                cases.append("static_cast<").append(className(target.owner())).append("*>(receiver)->")
+                        .append(names.simpleName(target.owner())).append("::").append(memberName(target))
+                        .append('(').append(arguments).append(");\n    return true;\n");
             }
+            else cases.append("    return ::").append(attempt).append(runtimeArgs).append(";\n");
         }
         String fallback = boundedRuntimeAttempt(resolve(id.owner(), id.name(), id.descriptor()));
-        bounded.append("default: return ");
-        if(fallback.isEmpty()) bounded.append("false");
+        // Runtime objects use type id zero. Unknown generated overrides
+        // must never fall through to a native base helper.
+        String miss = fallback.isEmpty() ? "false" : "receiver->type_id() == 0 && ::" + fallback + runtimeArgs;
+        String signature = "[](" + String.join(", ", declarations) + ") -> bool";
+        // Keep the ordinary exact-class driver when no subclass can benefit.
+        // A single overriding target also permits direct dispatch, but does
+        // not prove that the driver can use the inherited implementation.
+        String helper = hasSubtype && !viaInterface && id.equals(direct)
+                ? "make_declared_callback" : "make_runtime_callback";
+        if(implementations.isEmpty() && fallback.isEmpty())
+            return runtimeCallback(helper, full, signature + " { return false; }");
+        var bounded = new StringBuilder(signature).append(" {\n    if (!receiver) return false;\n");
+        if(implementations.isEmpty()) bounded.append("    return ").append(miss).append(";\n");
         else {
-            // Runtime objects use type id zero. Generated overrides and unknown
-            // generated classes must never fall through to a native base helper.
-            bounded.append("receiver->type_id() == 0 && ::").append(fallback).append("(result, receiver")
-                    .append(args.isEmpty() ? "" : ", " + String.join(", ", args)).append(')');
+            if(!javaCases.isEmpty() && !runtimeCases.isEmpty()) {
+                bounded.append("    switch (receiver->type_id()) {\n").append(javaCases.toString().indent(8))
+                        .append("        default: break;\n    }\n");
+            }
+            var remaining = runtimeCases.isEmpty() ? javaCases : runtimeCases;
+            bounded.append("    switch (receiver->type_id()) {\n").append(remaining.toString().indent(8))
+                    .append("        default: return ").append(miss).append(";\n    }\n");
         }
-        bounded.append("; } }");
-        return "::jnative::make_runtime_callback(" + full + ", " + bounded + ")";
+        return runtimeCallback(helper, full, bounded.append('}').toString());
+    }
+
+    private static String runtimeCallback(String helper, String full, String bounded) {
+        return "::jnative::" + helper + "(\n" + (full + ",\n" + bounded).indent(4).stripTrailing() + ")";
     }
 
     // A built-in driver may construct a node before publishing roots only
@@ -1695,11 +1719,10 @@ public final class CppEmitter implements Opcodes {
             declarations.add(type(parameters[i]) + " arg" + i);
             args.add("arg" + i);
         }
-        declarations.addFirst("::jnative::Object** result");
-        return "::jnative::make_runtime_callback(" + full + ", [](" + String.join(", ", declarations)
-                + ") -> bool { auto* instance = ::jnative::try_allocate_shell<" + className(owner)
-                + ">(::jnative::managed_thread()); if (!instance) return false; instance->"
-                + memberName(constructor) + "(" + String.join(", ", args) + "); *result = instance; return true; })";
+        declarations.addFirst(className(owner) + "* instance");
+        return runtimeCallback("make_factory_callback<" + className(owner) + ">", full,
+                "[](" + String.join(", ", declarations) + ") {\n"
+                        + "    instance->" + memberName(constructor) + "(" + String.join(", ", args) + ");\n}");
     }
 
     private String boundedRuntimeAttempt(MethodId id) {
@@ -1713,7 +1736,8 @@ public final class CppEmitter implements Opcodes {
         return helper.nativeBinding().boundedAttempt();
     }
 
-    private String callbackFunction(NativeBinding.Callback callback, boolean runtimeOnly, boolean protectedCallback) {
+    private String callbackFunction(NativeBinding.Callback callback, boolean runtimeOnly, boolean protectedCallback,
+                                    MethodId direct) {
         MethodId id = callback.method();
         var parameterTypes = new ArrayList<String>();
         var declarations = new ArrayList<String>();
@@ -1735,9 +1759,6 @@ public final class CppEmitter implements Opcodes {
         String call;
         if(callback.invocation() == NativeBinding.Invocation.VIRTUAL || callback.invocation() == NativeBinding.Invocation.INTERFACE) {
             Program.Method declaration = program.methods().get(target);
-            MethodId direct = runtimeOnly ? directTarget(new MethodInsnNode(
-                    callback.invocation() == NativeBinding.Invocation.INTERFACE ? INVOKEINTERFACE : INVOKEVIRTUAL,
-                    id.owner(), id.name(), id.descriptor(), callback.invocation() == NativeBinding.Invocation.INTERFACE)) : null;
             if(direct != null && !isInterface(direct.owner())) {
                 targetProtects = protectedCallbackTargets.contains(direct);
                 // Apply the same closed-program target proof as ordinary Java calls.
@@ -1774,16 +1795,17 @@ public final class CppEmitter implements Opcodes {
             for(int i = 0; i < types.length; ++i)
                 if(reference(types[i])) references.add("arg" + i);
             if(!references.isEmpty()) {
-                protection.append("::jnative::RootFrame<").append(references.size()).append("> callback_roots; ");
+                protection.append("::jnative::RootFrame<").append(references.size()).append("> callback_roots;\n");
                 for(int i = 0; i < references.size(); ++i)
                     protection.append("callback_roots.slot(").append(i).append(") = ")
-                            .append(references.get(i)).append("; ");
+                            .append(references.get(i)).append(";\n");
             }
         }
         // Keep the concrete callable type for templated built-in drivers. User
         // native adapters retain their function-pointer calling convention.
-        return (runtimeOnly ? "[](" : "+[](") + String.join(", ", declarations) + ") -> " + result + " { "
-                + protection + (result.equals("void") ? "" : "return ") + call + "; }";
+        String signature = "[](" + String.join(", ", declarations) + ") -> " + result;
+        String body = protection + (result.equals("void") ? "" : "return ") + call + ";";
+        return runtimeOnly ? signature + " {\n" + body.indent(4) + "}" : "+" + signature + " { " + body + " }";
     }
 
     private void stackPermutation(int opcode, Frame<BasicValue> frame) {
@@ -1981,20 +2003,21 @@ public final class CppEmitter implements Opcodes {
                     .append(" {\n");
             for(String nested : names.nestedClasses(node.name))
                 declaration.append("    struct ").append(names.simpleName(nested)).append(";\n");
-            // Number also lowers to Object and contributes no managed edges.
-            // Any other native or generated base may trace its own children.
-            boolean leaf = (node.access & ACC_FINAL) != 0 && base.equals("::jnative::Object")
-                    && node.fields.stream().noneMatch(field -> (field.access & ACC_STATIC) == 0
-                            && reference(Type.getType(field.desc)));
+            // Only a final direct Object shell has no other native resources
+            // or inherited edges. Number also lowers to Object.
+            boolean shell = objectShell(node);
+            boolean plain = shell && (node.access & ACC_FINAL) != 0;
+            boolean leaf = plain && node.fields.stream().noneMatch(field -> (field.access & ACC_STATIC) == 0
+                    && reference(Type.getType(field.desc)));
             declaration
                     .append("    static constexpr std::uint32_t class_id = ")
                     .append(classIds.get(node.name))
                     .append(";\n")
                     .append("    ")
                     .append(names.simpleName(node.name))
-                    .append(objectShell(node) ? "() noexcept" : "()")
+                    .append(shell ? "() noexcept" : "()")
                     .append(" { ::jnative::Object::")
-                    .append(leaf ? "set_leaf_type_id" : "set_type_id")
+                    .append(leaf ? "set_plain_leaf_type_id" : plain ? "set_plain_type_id" : "set_type_id")
                     .append("(class_id); }\n");
             for(FieldNode field : node.fields) {
                 boolean isStatic = (field.access & ACC_STATIC) != 0;

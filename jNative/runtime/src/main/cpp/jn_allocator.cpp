@@ -56,6 +56,7 @@ ManagedArena::Page* ManagedArena::acquire_page(std::size_t bin, std::size_t stri
 void ManagedArena::release_local(Block* block) noexcept {
     Page* page = block->page();
     if (page->live-- == page->capacity) add_available(page);
+    ++page->holes;
     block->link(page->free);
     page->free = block;
 }
@@ -101,16 +102,31 @@ std::pair<std::size_t, std::size_t> ManagedArena::sweep(std::uint8_t mark) noexc
         // Ordinary managed objects and arrays at the high end of a page
         // return directly to bump allocation. Never cross a live object,
         // a custom deallocator, an unadopted block or a free-list hole.
-        while (page->used) {
-            auto tail = reinterpret_cast<Block*>(storage + (page->used - 1) * page->stride);
+        // Commit a run of plain shells together. Native destructors can
+        // release other storage, so update the page before calling one.
+        const auto release_tail = [this, page](std::size_t remaining) {
+            if (remaining == page->used()) return;
+            if (page->live == page->capacity) add_available(page);
+            page->live = remaining - page->holes;
+        };
+        auto remaining = page->used();
+        auto end = storage + remaining * page->stride;
+        while (remaining) {
+            end -= page->stride;
+            auto tail = reinterpret_cast<Block*>(end);
             if (!tail->standard_delete()) break;
             auto object = static_cast<Object*>(static_cast<void*>(tail + 1));
             if (object->marked.contains(mark)) break;
-            object->~Object();
-            --page->used;
-            if (page->live-- == page->capacity) add_available(page);
+            if (object->needs_destruction()) {
+                release_tail(remaining);
+                object->~Object();
+                remaining = page->used();
+                end = storage + (remaining - 1) * page->stride;
+            }
+            --remaining;
         }
-        for (std::size_t i = 0; i < page->used; ++i, storage += page->stride) {
+        release_tail(remaining);
+        for (std::size_t i = 0; i < page->used(); ++i, storage += page->stride) {
             auto block = reinterpret_cast<Block*>(storage);
             if (!block->owned()) continue;
             auto object = static_cast<Object*>(static_cast<void*>(block + 1));
@@ -123,7 +139,7 @@ std::pair<std::size_t, std::size_t> ManagedArena::sweep(std::uint8_t mark) noexc
                 // The factory proved that deallocation is Object's ordinary
                 // arena release, so no TLS lookup or remote-free dispatch is
                 // needed while this collector owns the stopped arena.
-                object->~Object();
+                if (object->needs_destruction()) object->~Object();
                 block->page_flags &= ~std::uintptr_t(3);
                 release_local(block);
             } else delete object;
@@ -133,7 +149,7 @@ std::pair<std::size_t, std::size_t> ManagedArena::sweep(std::uint8_t mark) noexc
         // instead of walking the links of the previous generation.
         if (!page->live) {
             page->free = nullptr;
-            page->used = 0;
+            page->holes = 0;
         }
     }
     return {count, bytes};
@@ -142,7 +158,7 @@ void ManagedArena::clear_marks() noexcept {
     for (auto page = pages_; page; page = page->next) {
         if (!page->live || page->stride > page_bytes) continue;
         auto storage = reinterpret_cast<unsigned char*>(page) + sizeof(Page) + (alignment - sizeof(Block));
-        for (std::size_t i = 0; i < page->used; ++i, storage += page->stride) {
+        for (std::size_t i = 0; i < page->used(); ++i, storage += page->stride) {
             auto block = reinterpret_cast<Block*>(storage);
             if (block->owned()) static_cast<Object*>(static_cast<void*>(block + 1))->marked.clear_owned();
         }

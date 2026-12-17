@@ -94,15 +94,36 @@ public:
     CollectionMark marked;
 private:
     friend class Tracer;
-    bool trace_leaf_ = false;
+    friend class ManagedArena;
+    // A native leaf can own resources even when it has no managed edges.
+    enum ShellFlag : std::uint8_t { leaf = 1, plain = 2 };
+    std::uint8_t shell_flags_ = 0;
     std::uint32_t generated_type_id_ = 0;
+    // Final generated Object subclasses contain only Java field slots.
+    // With no monitor their destructors have no effects. The arena ends
+    // their lifetime by reusing or releasing the storage. Native classes
+    // and objects with a monitor still require full virtual destruction.
+    bool needs_destruction() const noexcept {
+        return !(shell_flags_ & plain) || monitor_.load(std::memory_order_relaxed);
+    }
 protected:
     // Shell construction finishes before Java constructors or managed publication.
     // Each derived shell replaces the base ID with its actual Java class.
-    void set_type_id(std::uint32_t value) { generated_type_id_ = value; }
+    void set_type_id(std::uint32_t value) {
+        generated_type_id_ = value;
+        shell_flags_ = 0;
+    }
     void set_leaf_type_id(std::uint32_t value) {
         generated_type_id_ = value;
-        trace_leaf_ = true;
+        shell_flags_ = leaf;
+    }
+    void set_plain_type_id(std::uint32_t value) {
+        generated_type_id_ = value;
+        shell_flags_ = plain;
+    }
+    void set_plain_leaf_type_id(std::uint32_t value) {
+        generated_type_id_ = value;
+        shell_flags_ = plain | leaf;
     }
 public:
     explicit Object(char array_kind = 0, RuntimeKind kind = RuntimeKind::object) noexcept
@@ -125,7 +146,7 @@ JNATIVE_FORCEINLINE void Tracer::visit(Object* object, std::uint8_t mark, std::s
         if (Count) live += object->marked.confirmed();
         object->marked.visit(mark, Count);
         // A final class with no outgoing managed edges is fully marked now.
-        if (!object->trace_leaf_) work_.push_back(object);
+        if (!(object->shell_flags_ & Object::leaf)) work_.push_back(object);
     }
 }
 
@@ -233,7 +254,6 @@ struct JavaFrame {
 };
 
 class Heap {
-    friend class LoopSafepoint;
     ::jnative::platform::Mutex mutex_;
     ::jnative::platform::Condition changed_;
     std::vector<ThreadContext*> threads_;
@@ -409,13 +429,16 @@ class LoopSafepoint {
 public:
     LoopSafepoint() : heap_(managed_heap()) { heap_.poll_if_requested(); }
     explicit LoopSafepoint(Heap& heap) : heap_(heap) { heap_.poll_if_requested(); }
-    void poll() {
-#if !defined(JNATIVE_SINGLE_MUTATOR) || !JNATIVE_SINGLE_MUTATOR
+    bool pending() const {
+#if defined(JNATIVE_SINGLE_MUTATOR) && JNATIVE_SINGLE_MUTATOR
         // A closed single-threaded executable can collect only synchronously
         // at an allocation or an explicit request, never between iterations.
-        if (heap_.collection_requested_.load(std::memory_order_acquire)) heap_.poll();
+        return false;
+#else
+        return heap_.collection_pending();
 #endif
     }
+    void poll() { if (pending()) heap_.poll(); }
     // The range guard has proved that the limit and last update fit a
     // Java int. Only a second mutator can request collection mid-span.
     static std::int32_t chunk_end(std::int32_t current, std::int64_t span, std::int64_t limit) {
@@ -592,21 +615,28 @@ public:
 
 // Built-in drivers can attempt only a compiler-proven bounded callback. A miss
 // performs no Java work; the driver must root live references before a full call.
-template<class Full, class Bounded> class RuntimeCallback {
+template<class Full, class Bounded, bool Declared = false> class RuntimeCallback {
     Full full_;
     Bounded bounded_;
 public:
+    static constexpr bool calls_declared_method = Declared;
     RuntimeCallback(Full full, Bounded bounded) : full_(full), bounded_(bounded) {}
     template<class... Args> auto operator()(Args... args) const -> decltype(full_(args...)) {
         return full_(args...);
     }
-    template<class Result, class... Args> bool try_invoke(Result* result, Args... args) const {
+    template<class Result, class... Args> JNATIVE_FORCEINLINE bool try_invoke(Result* result, Args... args) const {
         return bounded_(result, args...);
     }
 };
 template<class Full, class Bounded>
 RuntimeCallback<Full, Bounded> make_runtime_callback(Full full, Bounded bounded) {
     return RuntimeCallback<Full, Bounded>(full, bounded);
+}
+// The closed program resolves every receiver to the declared method.
+// This says nothing about whether the method itself can collect or throw.
+template<class Full, class Bounded>
+RuntimeCallback<Full, Bounded, true> make_declared_callback(Full full, Bounded bounded) {
+    return RuntimeCallback<Full, Bounded, true>(full, bounded);
 }
 
 template<class T = Object> class FrameRoot {
@@ -733,6 +763,26 @@ template<class T> JNATIVE_FORCEINLINE T* allocate_shell() {
     if (auto* shell = try_allocate_shell<T>(thread)) return shell;
     return allocate_in<T>(thread);
 }
+
+// Keep reservation visible at the call site. Only the compiler-proven
+// bounded initializer may run here. On failure the driver must root its
+// arguments and invoke the original, potentially collecting factory.
+template<class T, class Initialize> struct BoundedConstructor {
+    Initialize initialize;
+    template<class... Args> JNATIVE_FORCEINLINE bool operator()(Object** result, Args... args) const {
+        auto* instance = try_allocate_shell<T>(managed_thread());
+        if (!instance) return false;
+        initialize(instance, args...);
+        *result = instance;
+        return true;
+    }
+};
+template<class T, class Full, class Initialize>
+inline RuntimeCallback<Full, BoundedConstructor<T, Initialize>>
+make_factory_callback(Full full, Initialize initialize) {
+    return make_runtime_callback(full, BoundedConstructor<T, Initialize>{initialize});
+}
+
 inline void safepoint() { managed_heap().poll_if_requested(); }
 
 class StaticReference : public ManagedField<Object*> {

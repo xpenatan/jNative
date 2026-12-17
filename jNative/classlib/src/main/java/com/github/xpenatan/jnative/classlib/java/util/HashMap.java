@@ -190,10 +190,12 @@ public class HashMap<K, V> extends AbstractMap<K, V>
                     "com/github/xpenatan/jnative/classlib/java/util/HashMap$Node.after:Lcom/github/xpenatan/jnative/classlib/java/util/HashMap$Node;"})
     private static native Object putNative(HashMap self, Object key, Object value);
 
-    @NativeImport(value = "jnative::hashmap_remove", managed = true, runtimeOnly = true, managesRoots = true, callbacksSynchronous = true,
+    @NativeImport(value = "jnative::hashmap_remove", managed = true, runtimeOnly = true, managesRoots = true,
+            callbacksSynchronous = true, boundedCallbacks = true,
             callbacks = {"java/util/HashMap.hash(Ljava/lang/Object;)I",
-                    "java/util/HashMap.keysEqual(Ljava/lang/Object;Ljava/lang/Object;)Z"},
-            callbackKinds = {NativeImport.Invocation.VIRTUAL, NativeImport.Invocation.VIRTUAL},
+                    "java/util/HashMap.keysEqual(Ljava/lang/Object;Ljava/lang/Object;)Z",
+                    "java/lang/Object.hashCode()I"},
+            callbackKinds = {NativeImport.Invocation.VIRTUAL, NativeImport.Invocation.VIRTUAL, NativeImport.Invocation.VIRTUAL},
             fields = {"java/util/HashMap.buckets:[Lcom/github/xpenatan/jnative/classlib/java/util/HashMap$Node;",
                     "java/util/HashMap.spreadBuckets:Z",
                     "java/util/HashMap.head:Lcom/github/xpenatan/jnative/classlib/java/util/HashMap$Node;",

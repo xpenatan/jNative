@@ -57,10 +57,12 @@ class ManagedArena {
         Block* free;
         std::size_t bin;
         std::size_t stride;
-        std::size_t used;
+        std::size_t holes;
         std::size_t capacity;
         std::size_t live;
         std::size_t bytes;
+        // Pending remote frees remain live until drained by the owner.
+        std::size_t used() const noexcept { return live + holes; }
     };
     static constexpr std::size_t small_limit = 512;
     static constexpr std::size_t page_bytes = 16384;
@@ -125,15 +127,18 @@ class ManagedArena {
     }
     JNATIVE_FORCEINLINE Block* take_slot(Page* page, std::size_t stride) noexcept {
         Block* block;
+        const auto live = page->live++;
         if (page->free) {
             block = page->free;
             page->free = block->next();
+            --page->holes;
         } else {
+            // Without holes, the live count is also the next slot index.
             auto storage = reinterpret_cast<unsigned char*>(page) + sizeof(Page)
-                    + (alignment - sizeof(Block)) + page->used++ * stride;
+                    + (alignment - sizeof(Block)) + live * stride;
             block = ::new (storage) Block{page};
         }
-        if (++page->live == page->capacity) remove_available(page);
+        if (live + 1 == page->capacity) remove_available(page);
         return block;
     }
     // A generated shell cannot throw or reach a safepoint before its Java
