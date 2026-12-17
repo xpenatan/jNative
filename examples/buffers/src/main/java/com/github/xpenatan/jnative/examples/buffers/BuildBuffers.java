@@ -5,11 +5,13 @@ import com.github.xpenatan.jnative.BuildType;
 import com.github.xpenatan.jnative.NativeBuilder;
 import com.github.xpenatan.jnative.NativePlatform;
 import com.github.xpenatan.jnative.StackTraceMode;
+import com.github.xpenatan.jnative.examples.ExampleTool;
 import java.nio.file.Path;
 import java.util.Locale;
 
-public final class BuildBuffers {
-    public static void main(String[] args) {
+public final class BuildBuffers implements ExampleTool {
+    @Override
+    public void run(String[] args) {
         var builder = NativeBuilder.create()
                 .classpathFromCurrentJvm()
                 .mainClass(BufferExample.class.getName())

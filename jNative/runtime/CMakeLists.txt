@@ -33,8 +33,6 @@ add_test(NAME allocation_context_byte_detach COMMAND allocation_context_tests by
 add_test(NAME allocation_context_byte_survivors COMMAND allocation_context_tests byte-survivors)
 add_test(NAME allocation_context_cache_budget COMMAND allocation_context_tests cache-budget)
 add_test(NAME allocation_context_arena_ownership COMMAND allocation_context_tests arena-ownership)
-add_executable(runtime_isolation_benchmark EXCLUDE_FROM_ALL src/test/cpp/runtime_isolation_benchmark.cpp)
-target_link_libraries(runtime_isolation_benchmark PRIVATE jnative_runtime)
 add_library(transfer_code_probe OBJECT EXCLUDE_FROM_ALL src/test/cpp/transfer_code_probe.cpp)
 target_link_libraries(transfer_code_probe PRIVATE jnative_runtime)
 if(MSVC)

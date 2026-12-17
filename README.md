@@ -4,10 +4,11 @@ jNative converts Java bytecode into C++ and compiles standalone executables
 without a JVM. It includes garbage collection, threading, basic reflection and
 C/C++ native interop.
 
-The [project-owned comparison suite](tests/conformance/README.md) compares jNative
-with GraalVM Native Image and standalone C++ on 247 cases. Run
-`./gradlew :tests:conformance:listComparisonCases` to see each Java source,
-C++ counterpart, operation and input size. The timed runner uses Windows and MSVC.
+The [core JUnit tests](jNative/core/src/test/java) compare generated programs
+with JVM behavior. The [benchmarks](benchmarks/README.md) compare jNative
+with GraalVM Native Image and standalone C++ on 259 cases. Run
+`./gradlew :benchmarks:listComparisonCases` to see each Java source,
+C++ counterpart, operation and input size.
 
 The [substitution API](docs/substitutions.md) lets providers replace complete
 classes or exact methods while application bytecode keeps its original imports.
@@ -37,6 +38,25 @@ Use the same version for every jNative module, for example
 `com.github.xpenatan.jNative:jnative-core:<7-character-hash>-SNAPSHOT`.
 Gradle reads the commit from the checkout. When building from a source archive,
 pass `-PjNativeSnapshot=<7-character-hash>-SNAPSHOT` with the archive's commit hash.
+
+## Run Hello World
+
+Each example has one application entry point in `src/main/java`. For Hello World,
+the JVM, desktop, Android, iOS and web builds all use
+[`HelloWorld.main`](examples/hello-world/src/main/java/com/github/xpenatan/jnative/examples/helloworld/HelloWorld.java).
+The [builder](examples/hello-world/src/main/java/com/github/xpenatan/jnative/examples/helloworld/BuildHelloWorld.java)
+configures jNative on the host. Run these commands from the repository root.
+
+```powershell
+.\gradlew.bat :examples:hello-world:run_jvm
+.\gradlew.bat :examples:hello-world:run_native
+```
+
+Both print `Hello from jNative!`. Use `./gradlew` on Linux and macOS.
+In every example, `run` is an alias for `run_jvm`.
+With Emscripten and Chromium installed, `:examples:hello-world:verify_web`
+checks the output of the same application packaged by `build_web`. Use
+`-PwebBrowser=<executable>` if Chrome is unavailable on the command path.
 
 ## Run an example in the browser
 
@@ -119,11 +139,28 @@ Run the desktop checks locally from the repository root. On Windows use
 `verify_host`.
 
 ```text
-./gradlew verify_host checkLibrary :tests:conformance:platformTest -PnativeBuildType=RELEASE
+./gradlew verify_host checkLibrary :jNative:core:platformTest -PnativeBuildType=RELEASE
 ```
 
-Run `:examples:diagnostics:verify_web` for the browser checks. The full
-`:tests:conformance:test` task has additional compiler and runtime tests
-and compiles many native executables.
+`checkLibrary` runs the library tests, including `:jNative:core:fastTest`,
+and the C++ runtime contracts.
+`:jNative:core:platformTest` selects the native checks used by the platform
+workflow. The full `:jNative:core:test` suite builds many native executables.
+Use JUnit filters to run individual checks.
+
+```text
+./gradlew :jNative:core:test --tests "*NativeMapsTest"
+```
+
+The [test harness](jNative/core/src/test/java/com/github/xpenatan/jnative/tests/ProcessHarness.java)
+compiles each Java input in isolation with the release required by the test.
+Use `-PnativeTestGenerator`, `-PnativeTestReleaseFlags` and `-PnativeTestForks`
+to configure native builds and parallel JUnit processes.
+
+With Emscripten and Chromium installed, run `:examples:hello-world:verify_web`
+to check the example's own WebAssembly build against its expected output,
+`:examples:diagnostics:verify_web` for diagnostics, and
+`:jNative:core:verifyWebWorker` for Java workers and exceptions. Set
+`-PwebBrowser=<executable>` to select the browser.
 
 Licensed under the [Apache License 2.0](LICENSE).

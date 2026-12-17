@@ -1,10 +1,12 @@
 package com.github.xpenatan.jnative.examples.portability;
 
 import com.github.xpenatan.jnative.*;
+import com.github.xpenatan.jnative.examples.ExampleTool;
 import java.nio.file.Path;
 
-public final class BuildPortability {
-    public static void main(String[] args) {
+public final class BuildPortability implements ExampleTool {
+    @Override
+    public void run(String[] args) {
         var builder =
                 NativeBuilder.create()
                         .classpathFromCurrentJvm()

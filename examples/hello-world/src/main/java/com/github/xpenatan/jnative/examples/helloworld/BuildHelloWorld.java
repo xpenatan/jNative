@@ -4,6 +4,7 @@ import com.github.xpenatan.jnative.BuildLog;
 import com.github.xpenatan.jnative.BuildType;
 import com.github.xpenatan.jnative.NativeBuilder;
 import com.github.xpenatan.jnative.NativePlatform;
+import com.github.xpenatan.jnative.examples.ExampleTool;
 
 import java.nio.file.Path;
 import java.util.Locale;
@@ -11,11 +12,9 @@ import java.util.Locale;
 /**
  * Demonstrates bytecode generation and native compilation as separate operations.
  */
-public final class BuildHelloWorld {
-    private BuildHelloWorld() {
-    }
-
-    public static void main(String[] args) {
+public final class BuildHelloWorld implements ExampleTool {
+    @Override
+    public void run(String[] args) {
         if(args.length > 1) {
             throw new IllegalArgumentException(
                     "Expected at most one mode: describe, generate, build, or web");

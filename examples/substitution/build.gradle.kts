@@ -1,3 +1,5 @@
+import com.github.xpenatan.jnative.gradle.ExamplePlatformsPlugin.useTool
+
 plugins {
     java
     id("jnative.example-platforms")
@@ -6,15 +8,19 @@ plugins {
 dependencies {
     implementation(project(":jNative:core"))
     implementation(project(":examples:substitution-fixtures:library"))
-    runtimeOnly(project(":examples:tools"))
+    implementation(project(":examples:tools"))
 }
 
 val providerJar = evaluationDependsOn(":examples:substitution-fixtures:provider").tasks.named<Jar>("jar")
-val builderMainClass = "com.github.xpenatan.jnative.examples.substitution.BuildSubstitution"
+val builderClass = "com.github.xpenatan.jnative.examples.substitution.BuildSubstitution"
 val nativeBuildType = providers.gradleProperty("nativeBuildType").orElse("DEBUG")
 
 tasks.named("assemble") {
     dependsOn(providerJar)
+}
+
+tasks.named<JavaExec>("run_jvm") {
+    mainClass.set("com.github.xpenatan.jnative.examples.substitution.SubstitutionExample")
 }
 
 tasks.register<JavaExec>("generate_native") {
@@ -22,7 +28,7 @@ tasks.register<JavaExec>("generate_native") {
     description = "Generate the substitution example from the unchanged library and provider JARs."
     dependsOn(providerJar)
     classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set(builderMainClass)
+    useTool(this, builderClass)
     workingDir(projectDir)
     systemProperty("jnative.provider", providerJar.get().archiveFile.get().asFile.absolutePath)
     systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
@@ -35,7 +41,7 @@ tasks.register<JavaExec>("build_native") {
     description = "Generate and compile the substitution example."
     dependsOn(providerJar)
     classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set(builderMainClass)
+    useTool(this, builderClass)
     workingDir(projectDir)
     systemProperty("jnative.provider", providerJar.get().archiveFile.get().asFile.absolutePath)
     systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
@@ -44,17 +50,9 @@ tasks.register<JavaExec>("build_native") {
 }
 
 tasks.named<JavaExec>("build_web") {
-    mainClass.set(builderMainClass)
+    useTool(this, builderClass)
     dependsOn(providerJar)
     systemProperty("jnative.provider", providerJar.get().archiveFile.get().asFile.absolutePath)
-}
-
-tasks.register<JavaExec>("run_jvm") {
-    group = "jnative"
-    description = "Run the unchanged dependency's JVM behavior."
-    classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set("com.github.xpenatan.jnative.examples.substitution.SubstitutionExample")
-    workingDir(projectDir)
 }
 
 tasks.register<Exec>("run_native") {

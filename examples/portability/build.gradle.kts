@@ -1,3 +1,5 @@
+import com.github.xpenatan.jnative.gradle.ExamplePlatformsPlugin.useTool
+
 plugins {
     java
     id("jnative.example-platforms")
@@ -6,10 +8,10 @@ plugins {
 dependencies {
     implementation(project(":jNative:core"))
     implementation(project(":jNative:interop"))
-    runtimeOnly(project(":examples:tools"))
+    implementation(project(":examples:tools"))
 }
 
-val builderMain = "com.github.xpenatan.jnative.examples.portability.BuildPortability"
+val builderClass = "com.github.xpenatan.jnative.examples.portability.BuildPortability"
 val nativeBuildType = providers.gradleProperty("nativeBuildType").orElse("DEBUG").map { it.uppercase() }
 val configuration = nativeBuildType.map { if (it == "RELEASE") "Release" else "Debug" }
 val isWindows = System.getProperty("os.name").startsWith("Windows")
@@ -18,11 +20,15 @@ val generator = if (isWindows) "MinGW Makefiles" else "Unix Makefiles"
 val hostBuild = layout.buildDirectory.dir(configuration.map { "host/${it.lowercase()}" })
 val iosHostBuild = layout.buildDirectory.dir(configuration.map { "ios-host/${it.lowercase()}" })
 
+tasks.named<JavaExec>("run_jvm") {
+    mainClass.set("com.github.xpenatan.jnative.examples.portability.PortableApplication")
+}
+
 tasks.register<JavaExec>("generate_native") {
     group = "jnative"
     description = "Generate the portable application shared by both launch paths."
     classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set(builderMain)
+    useTool(this, builderClass)
     workingDir(projectDir)
     systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
     systemProperty("jnative.buildType", nativeBuildType.get())
@@ -34,7 +40,7 @@ tasks.register<JavaExec>("build_native") {
     group = "jnative"
     description = "Generate and build the standalone portable application."
     classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set(builderMain)
+    useTool(this, builderClass)
     workingDir(projectDir)
     systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
     systemProperty("jnative.buildType", nativeBuildType.get())
@@ -44,7 +50,7 @@ tasks.register<JavaExec>("build_native") {
 }
 
 tasks.named<JavaExec>("build_web") {
-    mainClass.set(builderMain)
+    useTool(this, builderClass)
     providers.gradleProperty("cppStandard").orNull?.let { systemProperty("jnative.cppStandard", it) }
 }
 

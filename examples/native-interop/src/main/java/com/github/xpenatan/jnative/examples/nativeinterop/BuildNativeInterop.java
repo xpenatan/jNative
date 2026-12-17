@@ -1,16 +1,14 @@
 package com.github.xpenatan.jnative.examples.nativeinterop;
 
 import com.github.xpenatan.jnative.*;
+import com.github.xpenatan.jnative.examples.ExampleTool;
 import java.nio.file.Path;
 import java.util.Locale;
 
 /**
  * Host-side launcher. Only NativeInterop and its reachable dependencies are translated.
  */
-public final class BuildNativeInterop {
-    private BuildNativeInterop() {
-    }
-
+public final class BuildNativeInterop implements ExampleTool {
     public static NativeBuilder builder(Path module, Path output) {
         Path nativeSources = module.resolve("src/main/native");
         return NativeBuilder.create()
@@ -26,7 +24,8 @@ public final class BuildNativeInterop {
                 .log(BuildLog.console());
     }
 
-    public static void main(String[] args) {
+    @Override
+    public void run(String[] args) {
         if(args.length > 1)
             throw new IllegalArgumentException("Expected describe, generate, build, or web");
         var builder =

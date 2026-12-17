@@ -17,8 +17,9 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /** Runs the same generated project through the public compiler API on each target. */
-public final class PlatformExample {
-    public static void main(String[] args) throws Exception {
+public final class PlatformExample implements ExampleTool {
+    @Override
+    public void run(String[] args) throws Exception {
         NativePlatform platform = NativePlatform.parse(args[0]);
         String operation = args[1];
         Path root = Path.of(args[2]);

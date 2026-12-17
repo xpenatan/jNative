@@ -1,17 +1,16 @@
 package com.github.xpenatan.jnative.examples.diagnostics;
 
 import com.github.xpenatan.jnative.*;
+import com.github.xpenatan.jnative.examples.ExampleTool;
 import java.nio.file.Path;
 import java.util.Locale;
 
 /**
  * Host-side build and permanent release archive example.
  */
-public final class BuildDemo {
-    private BuildDemo() {
-    }
-
-    public static void main(String[] args) {
+public final class BuildDemo implements ExampleTool {
+    @Override
+    public void run(String[] args) {
         var builder =
                 NativeBuilder.create()
                         .classpathFromCurrentJvm()

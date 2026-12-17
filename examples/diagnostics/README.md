@@ -136,7 +136,7 @@ Extract the exact archived sources:
 
 The default PACKAGE_DIRECTORIES layout preserves Java package folders. The
 PACKAGE_FILENAME alternative is configured with the builder and keeps the full
-package in the filename. Both are covered by conformance tests.
+package in the filename. The core JUnit tests cover both cases.
 
 Linux builds use the same native project with CMake. Linux reports contain a
 minimal signal/PC record; use the system's configured core collection for complete

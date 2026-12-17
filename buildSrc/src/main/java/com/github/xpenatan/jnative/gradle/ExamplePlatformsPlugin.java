@@ -20,6 +20,18 @@ public final class ExamplePlatformsPlugin implements Plugin<Project> {
         example.getPluginManager().apply(JavaPlugin.class);
         // The example owns its runtime classpath, including the platform runner.
         SourceSet runner = mainSources(example);
+        var jvm = example.getTasks().register("run_jvm", JavaExec.class, task -> {
+            task.setGroup("jnative");
+            task.setDescription("Run " + example.getName() + " on the JVM.");
+            task.setClasspath(runner.getRuntimeClasspath());
+            task.workingDir(example.getProjectDir());
+            task.jvmArgs("-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8");
+        });
+        example.getTasks().register("run", task -> {
+            task.setGroup("application");
+            task.setDescription("Run the example on the JVM.");
+            task.dependsOn(jvm);
+        });
         registerPlatformTask(example, runner, "verify_host", "host", "verify");
         registerPlatformTask(example, runner, "build_macos", "macos", "build");
         registerPlatformTask(example, runner, "run_macos", "macos", "run");
@@ -34,6 +46,11 @@ public final class ExamplePlatformsPlugin implements Plugin<Project> {
         registerWebTasks(example);
     }
 
+    public static void useTool(JavaExec task, String toolClass) {
+        task.getMainClass().set("com.github.xpenatan.jnative.examples.ExampleTool");
+        task.systemProperty("jnative.exampleTool", toolClass);
+    }
+
     private static SourceSet mainSources(Project project) {
         return project.getExtensions().getByType(SourceSetContainer.class).getByName(SourceSet.MAIN_SOURCE_SET_NAME);
     }
@@ -45,7 +62,7 @@ public final class ExamplePlatformsPlugin implements Plugin<Project> {
                     + " " + example.getName() + " for " + target + ".");
             task.dependsOn("generate_native");
             task.setClasspath(runner.getRuntimeClasspath());
-            task.getMainClass().set("com.github.xpenatan.jnative.examples.PlatformExample");
+            useTool(task, "com.github.xpenatan.jnative.examples.PlatformExample");
             task.workingDir(example.getProjectDir());
             task.args(target, operation, example.getLayout().getBuildDirectory().get().getAsFile().getAbsolutePath(),
                     example.getProviders().gradleProperty("nativeBuildType").getOrElse("DEBUG"),

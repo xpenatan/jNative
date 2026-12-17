@@ -28,26 +28,6 @@ sourceSets.main {
     resources.srcDir("src/main")
 }
 
-val benchmarkSources = sourceSets.create("benchmark")
-
-tasks.register<JavaExec>("benchmarkIsolation") {
-    group = "verification"
-    description = "Measure one runtime layer at a time, retaining raw timing samples."
-    classpath = benchmarkSources.runtimeClasspath
-    mainClass.set("com.github.xpenatan.jnative.runtime.RuntimeIsolationBenchmark")
-    javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
-    args(
-        projectDir.absolutePath,
-        layout.buildDirectory.dir("isolation").get().asFile.absolutePath,
-        providers.gradleProperty("isolationRun").orElse("baseline").get(),
-        providers.gradleProperty("isolationCases").orElse(".*").get(),
-        providers.gradleProperty("isolationBaseline").orElse("").get(),
-        providers.gradleProperty("isolationGenerator").orElse(
-            if (System.getProperty("os.name").startsWith("Windows")) "Visual Studio 18 2026" else "Unix Makefiles"
-        ).get()
-    )
-}
-
 val windows = System.getProperty("os.name").lowercase().contains("windows")
 val defaultGenerator = if (windows) "MinGW Makefiles" else "Unix Makefiles"
 val cmakeGenerator = providers.gradleProperty("runtimeGenerator").orElse(defaultGenerator).get()

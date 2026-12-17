@@ -74,29 +74,11 @@ pointer after the collection check, inside each nonempty chunk. Reference and
 shared primitive payload loads remain atomic. Other paths keep checked access
 and original exception ordering.
 
-## Small performance probes
+## Allocation tests and probes
 
-Run one layer with `./gradlew :jNative:runtime:benchmarkIsolation
--PisolationRun=adopt-before -PisolationCases=adopt` (use `gradlew.bat` on Windows).
-Each run name must be new. The task builds a Release executable and saves raw
-samples, process-median ranges, binary hashes and command lines under
-`jNative/runtime/build/isolation/<run>/`. It uses six processes, three warmups and
-five samples per process; Windows runs pin the measured process to CPU affinity 1.
-Set `-PisolationBaseline=<previous runtime_isolation_benchmark executable>` to
-interleave previous/current measurements. `-PisolationGenerator=<CMake generator>`
-overrides the platform default.
-
-Select `pool` for shell allocation, `adopt` for publication of already-created
-shells, `allocate` for the complete allocation path without collection during
-timing, `allocate-gc` for allocation with automatic collection, `roots` for root
-registration, or `poll` for the pre-allocation check. Filters are regular expressions.
-Setup and final cleanup are outside the timer. The no-GC probes use larger live
-working sets than the GC probe; their times must not be added/subtracted as an
-exact cost breakdown. Root/poll results also include loop and probe overhead.
-These are runtime diagnostics, not equivalent C++/GraalVM/TeaVM application scores.
-`array-calloc` and `array-new` isolate zero initialization of eight atomic reference
-payloads; their release is untimed. These probes do not relax Java initialization
-requirements or establish an application speedup.
+The [runtime isolation probes](../../benchmarks/README.md#runtime-isolation-probes)
+measure individual allocation, GC and root operations. The benchmarks module
+owns the executable and its Gradle runner.
 
 The allocation contracts are separate CTest cases: `allocation_context_shells`,
 `allocation_context_arrays`, `allocation_context_failures`,

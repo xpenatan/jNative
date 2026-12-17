@@ -69,18 +69,22 @@ jobs:
         working-directory: previous
         run: |
           git rev-parse HEAD
-          bash ./gradlew :tests:conformance:compareImplementations \
+          # Let Gradle select the owning module in the checked-out revision.
+          bash ./gradlew compareImplementations \
             "-PcomparisonTools=$RUNNER_TEMP/comparison.properties" \
             "-PcomparisonSuite=$SUITE" "-PcomparisonCases=$CASES" \
             -PcomparisonRun=prior -PcomparisonProcesses=1 -PcomparisonCalibrate=false \
             -PcomparisonCppTuning=false --max-workers=2 --console=plain --stacktrace
-          echo "PRIOR_PROBE=$PWD/tests/conformance/build/compare/prior/j/b" >> "$GITHUB_ENV"
+          probe=$(find . -type d -path '*/build/compare/prior/j/b' -print -quit)
+          test -n "$probe"
+          test -f "$probe/inputs.csv"
+          echo "PRIOR_PROBE=$PWD/$probe" >> "$GITHUB_ENV"
       - name: Compare jNative, GraalVM Native Image and C++ on ARM64
         env:
           ORG_GRADLE_PROJECT_comparisonMaxSampleMillis: ${{ inputs.max_sample_millis }}
           ORG_GRADLE_PROJECT_comparisonMaxBatchMillis: ${{ inputs.max_batch_millis }}
         run: |
-          bash ./gradlew :tests:conformance:compareImplementations \
+          bash ./gradlew :benchmarks:compareImplementations \
             "-PcomparisonTools=$RUNNER_TEMP/comparison.properties" \
             "-PcomparisonSuite=$SUITE" "-PcomparisonCases=$CASES" \
             "-PcomparisonBaseline=${PRIOR_PROBE:-}" \

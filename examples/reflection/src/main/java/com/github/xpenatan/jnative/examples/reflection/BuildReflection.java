@@ -1,16 +1,14 @@
 package com.github.xpenatan.jnative.examples.reflection;
 
 import com.github.xpenatan.jnative.*;
+import com.github.xpenatan.jnative.examples.ExampleTool;
 import java.nio.file.Path;
 import java.util.Locale;
 
 /**
  * Host-side generation and compilation launcher.
  */
-public final class BuildReflection {
-    private BuildReflection() {
-    }
-
+public final class BuildReflection implements ExampleTool {
     public static NativeBuilder builder(Path output) {
         return NativeBuilder.create()
                 .classpathFromCurrentJvm()
@@ -25,7 +23,8 @@ public final class BuildReflection {
                 .log(BuildLog.console());
     }
 
-    public static void main(String[] args) {
+    @Override
+    public void run(String[] args) {
         if(args.length > 1)
             throw new IllegalArgumentException("Expected describe, generate, build, or web");
         var builder =

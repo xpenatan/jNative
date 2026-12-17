@@ -22,7 +22,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /** Exercises the shipping HTML, browser download and CLI with a fresh browser profile. */
-public final class VerifyWeb {
+public final class VerifyWeb implements ExampleTool {
     private static final String DRIVER = """
         <!doctype html><title>jNative verification</title><iframe></iframe><script>
         const frame = document.querySelector('iframe');
@@ -70,7 +70,8 @@ public final class VerifyWeb {
         </script>
         """;
 
-    public static void main(String[] args) throws Exception {
+    @Override
+    public void run(String[] args) throws Exception {
         Path project = Path.of(args[0]), source = Path.of(args[1]);
         Path output = Files.createTempDirectory(Files.createDirectories(Path.of(args[2])), "run-");
         var result = new CompletableFuture<String>();

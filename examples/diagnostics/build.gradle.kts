@@ -1,3 +1,5 @@
+import com.github.xpenatan.jnative.gradle.ExamplePlatformsPlugin.useTool
+
 plugins {
     java
     id("jnative.example-platforms")
@@ -5,17 +7,17 @@ plugins {
 
 dependencies {
     implementation(project(":jNative:core"))
-    runtimeOnly(project(":examples:tools"))
+    implementation(project(":examples:tools"))
 }
 
-val builderMainClass = "com.github.xpenatan.jnative.examples.diagnostics.BuildDemo"
+val builderClass = "com.github.xpenatan.jnative.examples.diagnostics.BuildDemo"
 val nativeBuildType = providers.gradleProperty("nativeBuildType").orElse("DEBUG")
 
 extra["webDefaultPort"] = "8080"
 extra["webEntryName"] = "diagnostics-demo"
 
 tasks.named<JavaExec>("build_web") {
-    mainClass.set(builderMainClass)
+    useTool(this, builderClass)
 }
 
 tasks.register<JavaExec>("verify_web") {
@@ -23,7 +25,7 @@ tasks.register<JavaExec>("verify_web") {
     description = "Run all examples in a browser and decode exported diagnostics reports."
     dependsOn("build_web")
     classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set("com.github.xpenatan.jnative.examples.VerifyWeb")
+    useTool(this, "com.github.xpenatan.jnative.examples.VerifyWeb")
     val configuration = nativeBuildType.get().lowercase()
     args(layout.buildDirectory.dir("native").get().asFile,
         file("src/main/native/demo.cpp"),
@@ -48,7 +50,7 @@ tasks.register<JavaExec>("verify_web") {
 tasks.register<JavaExec>("prepare_web_release") {
     group = "jnative"
     description = "Build the browser release and retain its private symbols."
-    mainClass.set(builderMainClass)
+    useTool(this, builderClass)
     classpath = sourceSets.main.get().runtimeClasspath
     workingDir(projectDir)
     systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
@@ -56,11 +58,15 @@ tasks.register<JavaExec>("prepare_web_release") {
     args("web-release")
 }
 
+tasks.named<JavaExec>("run_jvm") {
+    mainClass.set("com.github.xpenatan.jnative.examples.diagnostics.Demo")
+}
+
 tasks.register<JavaExec>("generate_native") {
     group = "jnative"
     description = "Generate the native diagnostics example."
     classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set(builderMainClass)
+    useTool(this, builderClass)
     workingDir(projectDir)
     systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
     systemProperty("jnative.buildType", nativeBuildType.get())
@@ -71,7 +77,7 @@ tasks.register<JavaExec>("build_native") {
     group = "jnative"
     description = "Compile the diagnostics example."
     classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set(builderMainClass)
+    useTool(this, builderClass)
     workingDir(projectDir)
     systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
     systemProperty("jnative.buildType", nativeBuildType.get())
@@ -82,7 +88,7 @@ tasks.register<JavaExec>("prepare_release") {
     group = "jnative"
     description = "Build Release and verify its permanent private archive."
     classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set(builderMainClass)
+    useTool(this, builderClass)
     workingDir(projectDir)
     systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
     systemProperty("jnative.archiveStore", providers.gradleProperty("nativeArchiveStore").orElse("").get())

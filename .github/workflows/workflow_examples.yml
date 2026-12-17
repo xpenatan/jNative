@@ -108,19 +108,19 @@ jobs:
           - name: Windows 2025 runtime
             runner: windows-2025
             gradle: .\gradlew.bat
-            tasks: checkLibrary :tests:conformance:platformTest -PplatformTestGroup=runtime
+            tasks: checkLibrary :jNative:core:platformTest -PplatformTestGroup=runtime
           - name: Windows 2022 compiler
             runner: windows-2022
             gradle: .\gradlew.bat
-            tasks: :tests:conformance:platformTest -PplatformTestGroup=compiler
+            tasks: :jNative:core:platformTest -PplatformTestGroup=compiler
           - name: Linux
             runner: ubuntu-24.04
             gradle: bash ./gradlew
-            tasks: checkLibrary :tests:conformance:platformTest
+            tasks: checkLibrary :jNative:core:platformTest
           - name: macOS
             runner: macos-15
             gradle: bash ./gradlew
-            tasks: checkLibrary :tests:conformance:platformTest
+            tasks: checkLibrary :jNative:core:platformTest
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
     steps:

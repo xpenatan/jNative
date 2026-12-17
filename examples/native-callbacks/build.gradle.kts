@@ -1,3 +1,5 @@
+import com.github.xpenatan.jnative.gradle.ExamplePlatformsPlugin.useTool
+
 plugins {
     java
     id("jnative.example-platforms")
@@ -5,28 +7,21 @@ plugins {
 
 dependencies {
     implementation(project(":jNative:core"))
-    runtimeOnly(project(":examples:tools"))
+    implementation(project(":examples:tools"))
 }
 
-val builderMainClass = "com.github.xpenatan.jnative.examples.nativecallbacks.BuildNativeCallbacks"
+val builderClass = "com.github.xpenatan.jnative.examples.nativecallbacks.BuildNativeCallbacks"
 val nativeBuildType = providers.gradleProperty("nativeBuildType").orElse("DEBUG")
 
-tasks.register<JavaExec>("run") {
-    group = "application"
-    description = "Run the native callback example builder."
-    classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set(builderMainClass)
-    javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
-    workingDir(projectDir)
-    systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
-    systemProperty("jnative.buildType", nativeBuildType.get())
+tasks.named<JavaExec>("run_jvm") {
+    mainClass.set("com.github.xpenatan.jnative.examples.nativecallbacks.NativeCallbacks")
 }
 
 tasks.register<JavaExec>("generate_native") {
     group = "jnative"
     description = "Generate the native callback example."
     classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set(builderMainClass)
+    useTool(this, builderClass)
     workingDir(projectDir)
     systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
     systemProperty("jnative.buildType", nativeBuildType.get())
@@ -37,7 +32,7 @@ tasks.register<JavaExec>("build_native") {
     group = "jnative"
     description = "Generate and compile the native callback example."
     classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set(builderMainClass)
+    useTool(this, builderClass)
     workingDir(projectDir)
     systemProperty("jnative.buildRoot", layout.buildDirectory.get().asFile.absolutePath)
     systemProperty("jnative.buildType", nativeBuildType.get())
@@ -45,16 +40,7 @@ tasks.register<JavaExec>("build_native") {
 }
 
 tasks.named<JavaExec>("build_web") {
-    mainClass.set(builderMainClass)
-}
-
-tasks.register<JavaExec>("run_jvm") {
-    group = "jnative"
-    description = "Run the Java-thread reference implementation of the callbacks."
-    classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set("com.github.xpenatan.jnative.examples.nativecallbacks.NativeCallbacks")
-    jvmArgs("-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8")
-    workingDir(projectDir)
+    useTool(this, builderClass)
 }
 
 tasks.register<Exec>("run_native") {
