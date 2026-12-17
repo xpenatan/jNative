@@ -48,12 +48,6 @@ Linux with a C++ toolchain and `taskset`. On Linux only `nativeImage` is
 required in the properties file. Set it to the absolute path of the
 installed executable. The default Linux generator is `Unix Makefiles`.
 
-Run **ARM64 benchmarks** manually in GitHub Actions for Linux ARM64.
-The defaults run all 15 suites in separate jobs. To run two suites,
-enter `["game","simulation"]` in the suites field. Each job logs the
-architecture, tools, JVM verification and elapsed milliseconds in CSV
-format. Compare times within each row. Separate jobs use separate hosts.
-
 For Windows, use the following configuration.
 Create `benchmarks/build/comparison-tools.properties` with installed tools:
 
